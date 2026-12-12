@@ -1,7 +1,6 @@
 package com.sproutmemo.android.ui.settings
 
 import android.app.Application
-import android.widget.Toast
 import android.content.Context
 import androidx.compose.foundation.background
 import androidx.activity.compose.BackHandler
@@ -30,7 +29,9 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.sproutmemo.android.data.remote.ApiClient
 import com.sproutmemo.android.data.remote.DiagnosticLogger
+import com.sproutmemo.android.data.remote.SessionMetadataRepository
 import com.sproutmemo.android.data.remote.model.*
+import com.sproutmemo.android.data.sync.NoteSyncManager
 import com.sproutmemo.android.ui.components.StationeryCard
 import com.sproutmemo.android.ui.components.StationeryIcon
 import com.sproutmemo.android.ui.components.gridPaper
@@ -42,7 +43,8 @@ import kotlinx.coroutines.launch
 
 
 class SettingsViewModel(application: Application) : AndroidViewModel(application) {
-    private val apiService = ApiClient.getService(application)
+    private val apiService
+        get() = ApiClient.getService(getApplication())
     private val tokenManager = ApiClient.getTokenManager(application)
 
     val currentUser = MutableStateFlow<UserDto?>(null)
@@ -52,19 +54,24 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     val statusMessage = MutableStateFlow<String?>(null)
     val themeId = MutableStateFlow(18)
     val videoQuality = MutableStateFlow("720p")
+    val wifiOnlyVideoUpload = MutableStateFlow(true)
 
     init {
         loadUser()
         loadTheme()
         loadVideoQuality()
+        loadWifiOnlyVideoUpload()
     }
 
     private fun loadUser() {
         viewModelScope.launch {
             try {
-                val res = apiService.getCurrentUser()
-                if (res.isSuccessful && res.body()?.code == 200) {
-                    currentUser.value = res.body()?.data
+                val user = SessionMetadataRepository.getCurrentUser(apiService)
+                currentUser.value = user
+                if (user != null) {
+                    tokenManager.applyServerUserPreferences(user.theme_id, user.video_quality)
+                    user.theme_id?.let { themeId.value = it }
+                    user.video_quality?.takeIf { it.isNotBlank() }?.let { videoQuality.value = it }
                 }
             } catch (e: Exception) {
                 e.printStackTrace()
@@ -84,10 +91,32 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    private fun loadWifiOnlyVideoUpload() {
+        viewModelScope.launch {
+            tokenManager.wifiOnlyVideoUploadFlow.collect { enabled ->
+                wifiOnlyVideoUpload.value = enabled
+            }
+        }
+    }
+
+    fun setWifiOnlyVideoUpload(enabled: Boolean) {
+        viewModelScope.launch {
+            tokenManager.saveWifiOnlyVideoUpload(enabled)
+            wifiOnlyVideoUpload.value = enabled
+            if (!enabled) {
+                NoteSyncManager.wakeWaitingWifiTasks(getApplication())
+            }
+        }
+    }
+
     fun selectTheme(id: Int) {
         viewModelScope.launch {
             tokenManager.saveThemeId(id)
             themeId.value = id
+            runCatching {
+                apiService.updateProfile(UpdateProfileRequest(theme_id = id))
+                SessionMetadataRepository.invalidateCurrentUser()
+            }
         }
     }
 
@@ -95,6 +124,10 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             tokenManager.saveVideoQuality(quality)
             videoQuality.value = quality
+            runCatching {
+                apiService.updateProfile(UpdateProfileRequest(video_quality = quality))
+                SessionMetadataRepository.invalidateCurrentUser()
+            }
         }
     }
 
@@ -126,10 +159,5 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun logout() {
-        viewModelScope.launch {
-            tokenManager.clearAuth()
-        }
-    }
 }
 

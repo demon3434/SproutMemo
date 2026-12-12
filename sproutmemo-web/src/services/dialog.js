@@ -1,4 +1,5 @@
 // Custom Dialog Service with Premium UI/UX Overlay Modals and Keyboard Accessibility
+import { bindBackdropClose } from '../composables/useBackdropClose.js';
 
 export function showAlert(message, title = '系统提示') {
   return new Promise((resolve) => {
@@ -34,8 +35,10 @@ export function showAlert(message, title = '系统提示') {
     // Use capture phase (true) to intercept before any component ESC key handlers run
     window.addEventListener('keydown', handleEsc, true);
 
+    let unbindBackdrop = () => {};
     const close = () => {
       window.removeEventListener('keydown', handleEsc, true);
+      unbindBackdrop();
       overlay.classList.remove('active');
       setTimeout(() => {
         overlay.remove();
@@ -44,9 +47,7 @@ export function showAlert(message, title = '系统提示') {
     };
 
     overlay.querySelector('.custom-dialog-ok').addEventListener('click', close);
-    overlay.addEventListener('click', (e) => {
-      if (e.target === overlay) close();
-    });
+    unbindBackdrop = bindBackdropClose(overlay, close);
   });
 }
 
@@ -82,8 +83,10 @@ export function showConfirm(message, title = '确认操作') {
     };
     window.addEventListener('keydown', handleEsc, true);
 
+    let unbindBackdrop = () => {};
     const finish = (result) => {
       window.removeEventListener('keydown', handleEsc, true);
+      unbindBackdrop();
       overlay.classList.remove('active');
       setTimeout(() => {
         overlay.remove();
@@ -93,9 +96,7 @@ export function showConfirm(message, title = '确认操作') {
 
     overlay.querySelector('.custom-dialog-confirm').addEventListener('click', () => finish(true));
     overlay.querySelector('.custom-dialog-cancel').addEventListener('click', () => finish(false));
-    overlay.addEventListener('click', (e) => {
-      if (e.target === overlay) finish(false);
-    });
+    unbindBackdrop = bindBackdropClose(overlay, () => finish(false));
   });
 }
 
@@ -136,8 +137,10 @@ export function showThreeButtonConfirm(message, title = '确认操作') {
     };
     window.addEventListener('keydown', handleEsc, true);
 
+    let unbindBackdrop = () => {};
     const finish = (result) => {
       window.removeEventListener('keydown', handleEsc, true);
+      unbindBackdrop();
       overlay.classList.remove('active');
       setTimeout(() => {
         overlay.remove();
@@ -148,9 +151,7 @@ export function showThreeButtonConfirm(message, title = '确认操作') {
     overlay.querySelector('.custom-dialog-btn-save').addEventListener('click', () => finish('save'));
     overlay.querySelector('.custom-dialog-btn-discard').addEventListener('click', () => finish('discard'));
     overlay.querySelector('.custom-dialog-btn-cancel').addEventListener('click', () => finish('cancel'));
-    overlay.addEventListener('click', (e) => {
-      if (e.target === overlay) finish('cancel');
-    });
+    unbindBackdrop = bindBackdropClose(overlay, () => finish('cancel'));
   });
 }
 
@@ -195,8 +196,10 @@ export function showPrompt(message, defaultValue = '', title = '输入信息') {
     };
     window.addEventListener('keydown', handleEsc, true);
 
+    let unbindBackdrop = () => {};
     const finish = (value) => {
       window.removeEventListener('keydown', handleEsc, true);
+      unbindBackdrop();
       overlay.classList.remove('active');
       setTimeout(() => {
         overlay.remove();
@@ -213,8 +216,6 @@ export function showPrompt(message, defaultValue = '', title = '输入信息') {
     inputEl.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') finish(inputEl.value);
     });
-    overlay.addEventListener('click', (e) => {
-      if (e.target === overlay) finish(null);
-    });
+    unbindBackdrop = bindBackdropClose(overlay, () => finish(null));
   });
 }

@@ -4,7 +4,10 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.sproutmemo.android.data.remote.ApiClient
+import com.sproutmemo.android.data.remote.SessionMetadataRepository
 import com.sproutmemo.android.data.remote.model.*
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import java.util.Calendar
@@ -41,48 +44,34 @@ class BookManageViewModel(application: Application) : AndroidViewModel(applicati
     fun loadInitData() {
         viewModelScope.launch {
             try {
-                // 1. Fetch current user to determine role
-                val userRes = apiService.getCurrentUser()
-                if (userRes.isSuccessful && userRes.body()?.code == 200) {
-                    val user = userRes.body()?.data
-                    currentUser.value = user
-                    if (user != null) {
-                        userRole.value = user.role
+                val (user, stageList, semList) = coroutineScope {
+                    val userDef = async { SessionMetadataRepository.getCurrentUser(apiService) }
+                    val stagesDef = async { SessionMetadataRepository.getStages(apiService) }
+                    val semsDef = async { SessionMetadataRepository.getSemesters(apiService) }
+                    Triple(userDef.await(), stagesDef.await(), semsDef.await())
+                }
+                if (stageList != null) stages.value = stageList
+                if (semList != null) semesters.value = semList
 
-                        // 2. Fetch stages and semesters (independent of role)
-                        val stageRes = apiService.getStages()
-                        if (stageRes.isSuccessful && stageRes.body()?.code == 200) {
-                            stages.value = stageRes.body()?.data?.items ?: emptyList()
-                        }
-                        val semRes = apiService.getSemesters()
-                        if (semRes.isSuccessful && semRes.body()?.code == 200) {
-                            semesters.value = semRes.body()?.data?.items ?: emptyList()
-                        }
-
-                        if (user.role == "PARENT") {
-                            // Fetch bound children
-                            val childRes = apiService.getBoundChildren()
-                            if (childRes.isSuccessful && childRes.body()?.code == 200) {
-                                val list = childRes.body()?.data?.items ?: emptyList()
-                                boundChildren.value = list
-                                if (list.isNotEmpty()) {
-                                    val firstChild = list[0]
-                                    selectedChildId.value = firstChild.id
-                                    studentIdFilter.value = firstChild.id
-
-                                    // Calculate semester and load subjects / books
-                                    val enrollYear = firstChild.student_profile?.enrollment_year ?: firstChild.enrollment_year ?: 2024
-                                    val semOffset = firstChild.student_profile?.semester_offset ?: firstChild.semester_offset ?: 0
-                                    selectSemesterByProfile(enrollYear, semOffset)
-                                }
-                            }
-                        } else {
-                            // STUDENT role
-                            studentIdFilter.value = user.id
-                            val enrollYear = user.student_profile?.enrollment_year ?: user.enrollment_year ?: 2024
-                            val semOffset = user.student_profile?.semester_offset ?: user.semester_offset ?: 0
+                currentUser.value = user
+                if (user != null) {
+                    userRole.value = user.role
+                    if (user.role == "PARENT") {
+                        val list = SessionMetadataRepository.getBoundChildren(apiService) ?: emptyList()
+                        boundChildren.value = list
+                        if (list.isNotEmpty()) {
+                            val firstChild = list[0]
+                            selectedChildId.value = firstChild.id
+                            studentIdFilter.value = firstChild.id
+                            val enrollYear = firstChild.student_profile?.enrollment_year ?: firstChild.enrollment_year ?: 2024
+                            val semOffset = firstChild.student_profile?.semester_offset ?: firstChild.semester_offset ?: 0
                             selectSemesterByProfile(enrollYear, semOffset)
                         }
+                    } else {
+                        studentIdFilter.value = user.id
+                        val enrollYear = user.student_profile?.enrollment_year ?: user.enrollment_year ?: 2024
+                        val semOffset = user.student_profile?.semester_offset ?: user.semester_offset ?: 0
+                        selectSemesterByProfile(enrollYear, semOffset)
                     }
                 }
             } catch (e: Exception) {
@@ -174,9 +163,8 @@ class BookManageViewModel(application: Application) : AndroidViewModel(applicati
         selectedSemesterId.value = semesterId
         viewModelScope.launch {
             try {
-                val subRes = apiService.getSemesterSubjects(semesterId = semesterId)
-                if (subRes.isSuccessful && subRes.body()?.code == 200) {
-                    val list = subRes.body()?.data?.items ?: emptyList()
+                val list = SessionMetadataRepository.getSemesterSubjects(apiService, semesterId)
+                if (list != null) {
                     subjects.value = list
                     if (list.isNotEmpty()) {
                         selectedSubjectId.value = list[0].subject_id

@@ -4,6 +4,7 @@ import android.content.Context
 import android.media.MediaRecorder
 import android.os.Build
 import android.util.Log
+import com.sproutmemo.android.data.local.StorageDirs
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -21,7 +22,7 @@ class AudioRecorder(private val context: Context) {
             return null
         }
 
-        val cacheDir = context.cacheDir
+        val cacheDir = StorageDirs.userMediaCacheDir(context)
         val timeStamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         val audioFile = File(cacheDir, "REC_$timeStamp.m4a")
         currentOutputFile = audioFile

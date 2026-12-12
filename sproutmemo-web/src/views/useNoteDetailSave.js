@@ -1,6 +1,7 @@
 import { api } from '../services/api.js';
 import { showConfirm, showAlert } from '../services/dialog.js';
 import { rotateImageFile } from '../utils/imageCompressor.js';
+import { getDefaultRoleId, validateNoteElementsIntegrity } from '../composables/useAttachmentRoles.js';
 
 export function getAbsoluteUrl(relPath) {
   if (!relPath) return '';
@@ -11,6 +12,58 @@ export function getAbsoluteUrl(relPath) {
 export function masteryName(level) {
   const map = { CLUELESS: '完全不会', PARTIAL: '一知半解', MASTERED: '熟练掌握' };
   return map[level] || level;
+}
+
+export function checkNoteDetailChanges({
+  isEditMode,
+  note,
+  editAuxiliaryText,
+  editAnswerText,
+  editSemesterId,
+  editSubjectId,
+  editUnitCode,
+  editPageNumber,
+  editDifficultyStars,
+  editMasteryLevel,
+  editIsInReviewPool,
+  editSourceType,
+  editBookId,
+  editSourcePaperName,
+  editPaperCategory,
+  deleteAttachmentIds,
+  combinedMediaList
+}) {
+  if (!isEditMode || !note) return false;
+  if ((editAuxiliaryText || '') !== (note.auxiliary_text || '')) return true;
+  if ((editAnswerText || '') !== (note.answer_text || '')) return true;
+  if (editSemesterId !== note.semester_id) return true;
+  if (editSubjectId !== note.subject_id) return true;
+  if (editUnitCode !== note.unit_code) return true;
+  if (editPageNumber !== (note.page_number || '')) return true;
+  if (editDifficultyStars !== Math.round(note.difficulty_stars)) return true;
+  if (editMasteryLevel !== note.mastery_level) return true;
+  if (editIsInReviewPool !== !note.exclude_from_review) return true;
+
+  if (editSourceType === 'BOOK') {
+    if (editBookId !== (note.question_source_id || '')) return true;
+  } else {
+    if (editSourcePaperName !== (note.source_paper_name || '')) return true;
+    const originalCat = note.paper_category || 'DAILY_HW';
+    if (editPaperCategory !== originalCat) return true;
+  }
+
+  if (deleteAttachmentIds.length > 0) return true;
+  if (combinedMediaList.some(item => item.isNew)) return true;
+  if (combinedMediaList.some(item => item.file_type === 'IMAGE' && ((item.rotation || 0) % 360 !== 0))) return true;
+
+  const originalAttachments = note.attachments || [];
+  if (combinedMediaList.length !== originalAttachments.length) return true;
+  for (let i = 0; i < combinedMediaList.length; i++) {
+    if (combinedMediaList[i].id !== originalAttachments[i].id) return true;
+    if ((combinedMediaList[i].title || '') !== (originalAttachments[i].title || '')) return true;
+    if ((combinedMediaList[i].role_id ?? null) !== (originalAttachments[i].role_id ?? null)) return true;
+  }
+  return false;
 }
 
 export async function saveNoteDetailEdits({
@@ -32,6 +85,7 @@ export async function saveNoteDetailEdits({
   editMasteryLevel,
   editIsInReviewPool,
   editAuxiliaryText,
+  editAnswerText,
   combinedMediaList,
   deleteAttachmentIds
 }) {
@@ -60,6 +114,18 @@ export async function saveNoteDetailEdits({
       submitError.value = '请输入自定义来源/试卷名称';
       return;
     }
+  }
+
+  const roleErr = validateNoteElementsIntegrity({
+    auxiliaryText: editAuxiliaryText.value,
+    answerText: editAnswerText.value,
+    items: combinedMediaList.value,
+    getRoleIdFn: item => item.role_id
+  });
+  if (roleErr) {
+    submitError.value = roleErr;
+    await showAlert(roleErr);
+    return;
   }
 
   const ok = await showConfirm('确定要保存对该习题笔记的修改吗？');
@@ -91,6 +157,7 @@ export async function saveNoteDetailEdits({
               blobUrl: URL.createObjectURL(rotatedFile),
               original_name: item.original_name,
               title: item.title || '',
+              role_id: item.role_id,
               rotation: 0
             };
           }
@@ -108,6 +175,7 @@ export async function saveNoteDetailEdits({
     formData.append('exclude_from_review', (!editIsInReviewPool.value).toString());
     formData.append('unit_code', editUnitCode.value.toString());
     formData.append('auxiliary_text', editAuxiliaryText.value.trim());
+    formData.append('answer_text', editAnswerText.value.trim());
     formData.append('sync_base_time', props.note.updated_at);
 
     if (editSourceType.value === 'BOOK') {
@@ -132,7 +200,8 @@ export async function saveNoteDetailEdits({
         existingMeta.push({
           id: item.id,
           title: item.title,
-          sort_order: sortOrderCounter++
+          sort_order: sortOrderCounter++,
+          role_id: item.role_id
         });
       }
     });
@@ -142,6 +211,10 @@ export async function saveNoteDetailEdits({
       if (item.isNew) {
         formData.append('images', item.file);
         formData.append('image_titles', item.title || '');
+        const roleId = item.role_id ?? getDefaultRoleId();
+        if (roleId !== null && roleId !== undefined) {
+          formData.append('image_role_ids', String(roleId));
+        }
       }
     });
 

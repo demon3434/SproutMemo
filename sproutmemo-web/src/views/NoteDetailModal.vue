@@ -1,5 +1,5 @@
 <template>
-  <div v-if="visible" class="modal-overlay" @click.self="handleCloseWithPrompt">
+  <div v-if="visible" class="modal-overlay" v-on="backdropClose">
     <div class="modal-content-wrapper">
       
       <!-- ── 头部控制栏 ── -->
@@ -39,84 +39,65 @@
           
           <!-- ── A. 预览模式左栏 ── -->
           <div v-if="!isEditMode" class="preview-left-content">
-            <!-- 解析与笔记正文 -->
+            <!-- 题目正文 -->
             <div class="detail-section">
-              <h4 class="section-title"><AppIcon name="pen" :size="16" /> 解析与笔记正文：</h4>
+              <h4 class="section-title"><AppIcon name="pen" :size="16" /> 题目正文：</h4>
               <div class="note-text-area">
                 <p v-if="note.auxiliary_text" class="text-content">{{ note.auxiliary_text }}</p>
                 <p v-else class="text-content empty-text">暂无文字描述。</p>
               </div>
             </div>
 
-            <!-- 多媒体展示区 -->
-            <div class="detail-section media-section">
-              <h4 class="section-title"><AppIcon name="paperclip" :size="16" /> 关联多媒体附件：</h4>
-              
-              <!-- 图片附件网格 -->
-              <div v-if="images.length > 0" class="image-gallery-block">
-                <span class="sub-section-title" style="display:inline-flex; align-items:center; gap:5px;"><AppIcon name="image" :size="14" /> 图片列表 (共 {{ images.length }} 张)</span>
-                <div class="preview-images-grid">
-                  <div
-                    v-for="(img, idx) in images"
-                    :key="img.id"
-                    class="img-thumb-card"
-                    @click="openFullScreen(getAbsoluteUrl(img.storage_path), idx)"
-                  >
-                    <img :src="getAbsoluteUrl(img.storage_path)" alt="thumb" />
-                    <div class="img-title-overlay" :title="img.title || img.original_name">
-                      {{ img.title || img.original_name }}
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <!-- 音频附件播放列表 -->
-              <div v-if="audios.length > 0" class="audio-gallery-block">
-                <span class="sub-section-title" style="display:inline-flex; align-items:center; gap:5px;"><AppIcon name="music" :size="14" /> 录音附件 (共 {{ audios.length }} 个)</span>
-                <div class="audio-players-list">
-                  <div v-for="aud in audios" :key="aud.id" class="audio-player-item">
-                    <div class="audio-info">
-                      <span class="audio-icon-status"><AppIcon name="volume" :size="15" /></span>
-                      <span class="audio-filename" :title="aud.title || aud.original_name">
-                        {{ aud.title || aud.original_name }}
-                      </span>
-                    </div>
-                    <audio controls class="custom-audio" :src="getAbsoluteUrl(aud.storage_path)"></audio>
-                  </div>
-                </div>
-              </div>
-
-              <!-- 视频附件播放列表 -->
-              <div v-if="videos.length > 0" class="video-gallery-block">
-                <span class="sub-section-title" style="display:inline-flex; align-items:center; gap:5px;"><AppIcon name="video" :size="14" /> 视频附件 (共 {{ videos.length }} 个)</span>
-                <div class="video-players-list">
-                  <div v-for="vid in videos" :key="vid.id" class="video-player-item">
-                    <div class="video-info">
-                      <span class="video-filename" :title="vid.title || vid.original_name" style="display:inline-flex; align-items:center; gap:5px;">
-                        <AppIcon name="video" :size="14" /> {{ vid.title || vid.original_name }}
-                      </span>
-                    </div>
-                    <video controls class="custom-video" :src="getAbsoluteUrl(vid.storage_path)"></video>
-                  </div>
-                </div>
-              </div>
-
-              <div v-if="images.length === 0 && audios.length === 0 && videos.length === 0" class="no-attachments-prompt">
-                无任何关联多媒体附件。
-              </div>
+            <!-- 题目多媒体附件（仅直接展示非剧透附件） -->
+            <div
+              class="detail-section media-section"
+              v-if="previewPartitions.nonSpoilerAttachments.length > 0 || previewPartitions.spoilerGroups.length === 0"
+            >
+              <h4 class="section-title"><AppIcon name="paperclip" :size="16" /> 题目多媒体附件：</h4>
+              <NoteMediaGallery
+                :attachments="previewPartitions.nonSpoilerAttachments"
+                :show-role-badge="previewPartitions.spoilerGroups.length > 0"
+                empty-text="无任何关联多媒体附件。"
+                click-hint=""
+                @open-image="onPreviewGalleryImage"
+              />
             </div>
+
+            <!-- 剧透分区（由维度表 is_spoiler 动态驱动，点击揭晓后展开） -->
+            <ReviewAnswerEnvelope
+              v-for="group in previewPartitions.spoilerGroups"
+              :key="group.role.id"
+              :title="group.role.name"
+              :color-token="group.role.color_token"
+              :answer-text="group.answerText"
+              :attachments="group.attachments"
+              :expanded="Boolean(revealedRoleIds[group.role.id])"
+              @toggle="toggleSpoilerGroup(group.role.id)"
+              @open-image="onPreviewGalleryImage"
+            />
           </div>
 
           <!-- ── B. 编辑模式左栏 ── -->
           <div v-else class="edit-left-content">
             <div class="form-group">
-              <label class="form-label font-bold" style="font-size: 14px; color: var(--text-main);">题目详情与笔记解析</label>
-              <!-- 文本域样式与 NoteCreate 相同 -->
+              <label class="form-label font-bold" style="font-size: 14px; color: var(--text-main);">题目正文</label>
               <textarea
                 v-model="editAuxiliaryText"
-                class="form-control edit-textarea"
-                rows="12"
-                placeholder="在此编辑题目正文、解析过程、解题思路或注意的陷阱..."
+                class="form-control edit-textarea split-edit-question"
+                rows="7"
+                placeholder="在此编辑题目正文、题干条件或需要注意的陷阱..."
+              ></textarea>
+            </div>
+
+            <div class="form-group">
+              <label class="form-label font-bold answer-edit-label" style="font-size: 14px;">
+                <span class="answer-dot"></span> 答案与解析（复习时默认折叠防剧透）
+              </label>
+              <textarea
+                v-model="editAnswerText"
+                class="form-control edit-textarea split-edit-answer"
+                rows="5"
+                placeholder="在此编辑参考答案、解题步骤或考点总结（文字或答案附件二选一必填）..."
               ></textarea>
             </div>
 
@@ -126,6 +107,11 @@
                 题目与解答图片 (最多 9 张)
                 <span class="hint-label" v-if="totalImagesCount > 0">（已添加 {{ totalImagesCount }} 张图片）</span>
               </label>
+
+              <div v-if="attachmentRoleWarning" class="role-integrity-warning">
+                <AppIcon name="lock" :size="15" />
+                <span>{{ attachmentRoleWarning }}</span>
+              </div>
 
               <!-- 已上传与新增混合媒体轨道 -->
               <div class="image-uploader-grid" v-if="combinedMediaList.length > 0">
@@ -145,6 +131,14 @@
                   <!-- A. 图片渲染 -->
                   <div v-if="item.file_type === 'IMAGE'" class="preview-card" @click="openFullScreen(null, getEditImageIndex(idx))" style="cursor: pointer;">
                     <img :src="item.isNew ? item.blobUrl : getAbsoluteUrl(item.storage_path)" alt="preview" :style="{ transform: `rotate(${(item.rotation || 0)}deg)` }" />
+                    <div class="role-pill-corner" @click.stop>
+                      <AttachmentRolePill
+                        :role="getRoleById(item.role_id, item.role)"
+                        :interactive="attachmentRoles.length > 0"
+                        :compact="true"
+                        @cycle="cycleMediaRole(idx)"
+                      />
+                    </div>
                     <button type="button" class="rotate-card-btn" @click.stop="rotateCombinedMediaAt(idx, 90)" title="顺时针旋转 90°">
                       <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
                         <rect x="3" y="8" width="12" height="13" rx="2" />
@@ -158,6 +152,14 @@
 
                   <!-- B. 音视频渲染 -->
                   <div v-else class="media-file-icon-box">
+                    <div class="role-pill-corner" @click.stop>
+                      <AttachmentRolePill
+                        :role="getRoleById(item.role_id, item.role)"
+                        :interactive="attachmentRoles.length > 0"
+                        :compact="true"
+                        @cycle="cycleMediaRole(idx)"
+                      />
+                    </div>
                     <span class="media-type-icon"><AppIcon :name="item.file_type === 'AUDIO' ? 'music' : 'video'" :size="20" /></span>
                     <span class="media-file-name" :title="item.title || item.original_name">{{ item.title || item.original_name }}</span>
                     <!-- 红叉位置与图片一致 -->
@@ -241,9 +243,13 @@
 <script setup>
 import { inject, onUnmounted, watch } from 'vue';
 import { useNoteDetail } from './useNoteDetail.js';
+import { useBackdropClose } from '../composables/useBackdropClose.js';
 import ImageLightbox from '../components/ImageLightbox.vue';
 import AppIcon from '../components/AppIcon.vue';
 import NoteDetailRightPane from './NoteDetailRightPane.vue';
+import AttachmentRolePill from '../components/AttachmentRolePill.vue';
+import NoteMediaGallery from '../components/NoteMediaGallery.vue';
+import ReviewAnswerEnvelope from '../components/ReviewAnswerEnvelope.vue';
 
 const props = defineProps({
   visible: { type: Boolean, required: true },
@@ -273,6 +279,7 @@ function translateMastery(level) {
 }
 
 const emit = defineEmits(['close', 'refresh']);
+const backdropClose = useBackdropClose(() => handleCloseWithPrompt());
 const currentUser = inject('currentUser');
 const detail = useNoteDetail(props, emit, currentUser);
 
@@ -298,6 +305,16 @@ const {
   editMasteryLevel,
   editIsInReviewPool,
   editAuxiliaryText,
+  editAnswerText,
+  attachmentRoles,
+  getRoleById,
+  cycleMediaRole,
+  attachmentRoleWarning,
+  revealedRoleIds,
+  previewPartitions,
+  toggleSpoilerGroup,
+  resetPreviewSpoilers,
+  openScopedPreview,
   editSubjects,
   editBooks,
   combinedMediaList,
@@ -351,6 +368,10 @@ function getAbsoluteUrl(relPath) {
   return `${baseUrl.replace('/api/v1', '')}/uploads/${relPath}`;
 }
 
+function onPreviewGalleryImage({ images, index }) {
+  openScopedPreview(images, index);
+}
+
 function formatDate(dateStr) {
   if (!dateStr) return '';
   const date = new Date(dateStr);
@@ -375,6 +396,7 @@ function handleEscKey(e) {
 }
 
 watch(() => props.visible, (newVal) => {
+  resetPreviewSpoilers();
   if (newVal) {
     window.addEventListener('keydown', handleEscKey);
   } else {

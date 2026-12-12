@@ -1,8 +1,6 @@
 package com.sproutmemo.android.ui.review
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -13,17 +11,16 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
-import com.sproutmemo.android.data.remote.ApiClient
+import com.sproutmemo.android.data.remote.model.AttachmentRoleDto
 import com.sproutmemo.android.data.remote.model.ReviewSessionDto
-import com.sproutmemo.android.ui.components.AudioPlayerTile
 import com.sproutmemo.android.ui.components.MasteryStampRow
 import com.sproutmemo.android.ui.components.ReviewOutcomeRow
 import com.sproutmemo.android.ui.components.StarRatingStickerBar
@@ -32,6 +29,7 @@ import com.sproutmemo.android.ui.components.StationeryCard
 import com.sproutmemo.android.ui.components.StationeryIcon
 import com.sproutmemo.android.ui.components.StationeryLinedNoteBox
 import com.sproutmemo.android.ui.components.gridPaper
+import com.sproutmemo.android.ui.components.partitionNoteByRole
 import com.sproutmemo.android.ui.theme.LocalAppColors
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -39,6 +37,7 @@ import com.sproutmemo.android.ui.theme.LocalAppColors
 fun ReviewPracticeTabletContent(
     session: ReviewSessionDto,
     currentIndex: Int,
+    attachmentRoles: List<AttachmentRoleDto> = emptyList(),
     onSelectNote: (Int) -> Unit,
     selectedOutcome: String,
     onSelectOutcome: (String) -> Unit,
@@ -51,13 +50,29 @@ fun ReviewPracticeTabletContent(
     submitting: Boolean,
     onSubmit: () -> Unit,
     timerText: String,
-    onOpenImage: (String) -> Unit,
+    onOpenScopedImages: (List<String>, List<String>, Int) -> Unit,
     onOpenVideo: (String) -> Unit,
     onBackClick: () -> Unit
 ) {
     val currentNote = session.notes.orEmpty().getOrNull(currentIndex) ?: return
-    val context = LocalContext.current
     val colors = LocalAppColors.current
+    val partitioned = remember(currentNote.id, currentNote.attachments, currentNote.answer_text, attachmentRoles) {
+        partitionNoteByRole(currentNote, attachmentRoles)
+    }
+    val revealedRoleIds = remember(currentNote.id) { mutableStateMapOf<Int, Boolean>() }
+    val scrollState = rememberScrollState()
+    val coroutineScope = rememberCoroutineScope()
+    val collapseScrollMarginPx = with(LocalDensity.current) { 24.dp.roundToPx() }
+    var viewportHeightPx by remember { mutableIntStateOf(0) }
+    val envelopeBounds = remember(currentNote.id) { mutableStateMapOf<Int, EnvelopeVerticalBounds>() }
+    LaunchedEffect(currentNote.id) { scrollState.scrollTo(0) }
+    val floatingCollapseState by rememberFloatingCollapseState(
+        spoilerGroups = partitioned.spoilerGroups,
+        revealedRoleIds = revealedRoleIds,
+        envelopeBounds = envelopeBounds,
+        scrollState = scrollState,
+        viewportHeightPx = viewportHeightPx
+    )
 
     Scaffold(
         topBar = {
@@ -92,19 +107,21 @@ fun ReviewPracticeTabletContent(
                 .padding(innerPadding)
                 .gridPaper(colors.darkBg, colors.rule)
         ) {
-            // 左分栏 (65%): 题目内容与多媒体 (滚动)
+            // 左分栏 (65%): 题目内容与多媒体 (滚动 + 右下角悬浮快捷收起)
             StationeryCard(
                 modifier = Modifier
                     .weight(1.6f)
                     .fillMaxHeight()
                     .padding(16.dp)
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(16.dp)
-                        .verticalScroll(rememberScrollState())
-                ) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(16.dp)
+                            .onSizeChanged { viewportHeightPx = it.height }
+                            .verticalScroll(scrollState)
+                    ) {
                     // 试卷来源 & 页码
                     val sourceName = currentNote.source_paper_name ?: currentNote.question_source_name ?: "习题笔记"
                     Row(
@@ -142,99 +159,74 @@ fun ReviewPracticeTabletContent(
 
                     Spacer(modifier = Modifier.height(16.dp))
 
-                    Text("习题正文", fontSize = 13.5.sp, color = colors.textSecondary, fontWeight = FontWeight.Bold)
+                    Text("题目正文", fontSize = 13.5.sp, color = colors.textSecondary, fontWeight = FontWeight.Bold)
                     Spacer(modifier = Modifier.height(6.dp))
                     StationeryLinedNoteBox(
                         text = currentNote.auxiliary_text,
                         emptyPlaceholder = "(无描述)"
                     )
 
-                    Spacer(modifier = Modifier.height(16.dp))
-
-                    // 多媒体附件展示区 (按类别分组展示)
-                    val images = remember(currentNote.id) {
-                        currentNote.attachments.filter { it.file_type?.equals("IMAGE", ignoreCase = true) == true }
-                    }
-                    val audios = remember(currentNote.id) {
-                        currentNote.attachments.filter { it.file_type?.equals("AUDIO", ignoreCase = true) == true }
-                    }
-                    val videos = remember(currentNote.id) {
-                        currentNote.attachments.filter { it.file_type?.equals("VIDEO", ignoreCase = true) == true }
-                    }
-
-                    if (images.isNotEmpty() || audios.isNotEmpty() || videos.isNotEmpty()) {
-                        Text("多媒体附件", fontSize = 13.5.sp, color = colors.textSecondary, fontWeight = FontWeight.Bold)
+                    if (partitioned.nonSpoilerAttachments.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(16.dp))
+                        Text("题目多媒体附件", fontSize = 13.5.sp, color = colors.textSecondary, fontWeight = FontWeight.Bold)
                         Spacer(modifier = Modifier.height(8.dp))
+                        ReviewMediaSection(
+                            attachments = partitioned.nonSpoilerAttachments,
+                            roles = attachmentRoles,
+                            showRoleBadge = partitioned.spoilerGroups.isNotEmpty(),
+                            imageHeight = 260.dp,
+                            videoHeight = 180.dp,
+                            onOpenScopedImages = onOpenScopedImages,
+                            onOpenVideo = onOpenVideo
+                        )
+                    }
 
-                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            images.forEach { attach ->
-                                val fullUrl = ApiClient.getFullAttachmentUrl(context, attach.storage_path)
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(260.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(colors.paper2)
-                                        .clickable { onOpenImage(fullUrl) }
-                                ) {
-                                    AsyncImage(
-                                        model = fullUrl,
-                                        contentDescription = "Attachment Image",
-                                        modifier = Modifier.fillMaxSize(),
-                                        contentScale = ContentScale.Fit
+                        partitioned.spoilerGroups.forEach { group ->
+                            Spacer(modifier = Modifier.height(16.dp))
+                            val isRevealed = revealedRoleIds[group.role.id] == true
+                            ReviewAnswerEnvelope(
+                                group = group,
+                                allRoles = attachmentRoles,
+                                expanded = isRevealed,
+                                imageHeight = 260.dp,
+                                videoHeight = 180.dp,
+                                onToggle = { revealedRoleIds[group.role.id] = !isRevealed },
+                                onCollapseFromBottom = {
+                                    collapseEnvelopesWithSmoothScroll(
+                                        roleIdsToCollapse = listOf(group.role.id),
+                                        revealedRoleIds = revealedRoleIds,
+                                        envelopeBounds = envelopeBounds,
+                                        scrollState = scrollState,
+                                        coroutineScope = coroutineScope,
+                                        topMarginPx = collapseScrollMarginPx
                                     )
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                        modifier = Modifier
-                                            .align(Alignment.BottomEnd)
-                                            .background(Color.Black.copy(alpha = 0.6f), shape = RoundedCornerShape(topStart = 8.dp))
-                                            .padding(horizontal = 8.dp, vertical = 4.dp)
-                                    ) {
-                                        StationeryIcon(name = "search", size = 12.dp, tint = Color.White)
-                                        Text(
-                                            text = "点击放大缩放",
-                                            color = Color.White,
-                                            fontSize = 13.sp
-                                        )
-                                    }
+                                },
+                                onOpenScopedImages = onOpenScopedImages,
+                                onOpenVideo = onOpenVideo,
+                                modifier = Modifier.onGloballyPositioned { coords ->
+                                    val top = coords.positionInParent().y.toInt()
+                                    envelopeBounds[group.role.id] = EnvelopeVerticalBounds(top, top + coords.size.height)
                                 }
-                            }
-
-                            audios.forEach { attach ->
-                                val fullUrl = ApiClient.getFullAttachmentUrl(context, attach.storage_path)
-                                AudioPlayerTile(
-                                    audioUrl = fullUrl,
-                                    title = attach.original_name ?: "音频文件"
-                                )
-                            }
-
-                            videos.forEach { attach ->
-                                val fullUrl = ApiClient.getFullAttachmentUrl(context, attach.storage_path)
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(180.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(colors.paper2)
-                                        .border(1.5.dp, colors.edge, RoundedCornerShape(12.dp))
-                                        .clickable { onOpenVideo(fullUrl) },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                        StationeryIcon(name = "video", size = 36.dp, tint = colors.neonBlue)
-                                        Spacer(modifier = Modifier.height(6.dp))
-                                        Text(
-                                            text = attach.original_name ?: "点击播放视频",
-                                            color = colors.textPrimary,
-                                            fontSize = 14.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-                                }
-                            }
+                            )
                         }
                     }
+
+                    FloatingAnswerCollapsePill(
+                        state = floatingCollapseState,
+                        onClick = { target ->
+                            collapseEnvelopesWithSmoothScroll(
+                                roleIdsToCollapse = target.expandedGroupIds,
+                                revealedRoleIds = revealedRoleIds,
+                                envelopeBounds = envelopeBounds,
+                                scrollState = scrollState,
+                                coroutineScope = coroutineScope,
+                                topMarginPx = collapseScrollMarginPx
+                            )
+                        },
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 16.dp, bottom = 16.dp)
+                    )
                 }
             }
 

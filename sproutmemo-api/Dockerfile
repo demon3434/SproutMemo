@@ -1,5 +1,8 @@
+ARG PYTHON_BASE=docker.m.daocloud.io/library/python:3.11-slim@sha256:07d4824036af339fa1b6ef769cc99d9c10a141769538b52b3b597c84f7a7b535
+ARG RUNTIME_BASE=deps-base
+
 # Stage 1: Dependency builder stage (compiles C/Rust wheels)
-FROM docker.m.daocloud.io/library/python:3.11-slim AS builder
+FROM ${PYTHON_BASE} AS deps-builder
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
@@ -26,8 +29,8 @@ RUN pip wheel --no-cache-dir \
     -r requirements.txt
 
 
-# Stage 2: Final lightweight runtime stage
-FROM docker.m.daocloud.io/library/python:3.11-slim
+# Stage 2: Permanent multi-arch dependencies base stage (no app source copied)
+FROM ${PYTHON_BASE} AS deps-base
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -44,8 +47,18 @@ RUN sed -i 's/deb.debian.org/mirrors.aliyun.com/g; s/security.debian.org/mirrors
     && rm -rf /var/lib/apt/lists/*
 
 # Install pre-compiled wheels from builder stage
-COPY --from=builder /app/wheels /app/wheels
+COPY --from=deps-builder /app/wheels /app/wheels
 RUN pip install --no-cache-dir /app/wheels/* && rm -rf /app/wheels
+
+
+# Stage 3: Final thin runtime stage (overridable via RUNTIME_BASE for instant ACR base reuse)
+FROM ${RUNTIME_BASE} AS runtime
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PYTHONPATH=/app
+
+WORKDIR /app
 
 # Copy application source code
 COPY . /app/

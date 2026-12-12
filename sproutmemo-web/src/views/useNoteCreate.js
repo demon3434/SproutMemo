@@ -4,6 +4,7 @@ import { calculateCurrentSemester } from '../utils/semester.js';
 import { showAlert } from '../services/dialog.js';
 import { rotateImageFile } from '../utils/imageCompressor.js';
 import { useNoteImages } from '../composables/useNoteImages.js';
+import { useAttachmentRoles } from '../composables/useAttachmentRoles.js';
 
 export function useNoteCreate() {
   const currentUser = inject('currentUser');
@@ -32,6 +33,26 @@ export function useNoteCreate() {
   const difficultyStars = ref(3); // 默认 3 星
   const isInReviewPool = ref(true); // 默认纳入复习
   const auxiliaryText = ref('');
+  const answerText = ref('');
+  const {
+    attachmentRoles,
+    loadAttachmentRoles,
+    getRoleById,
+    getDefaultRoleId,
+    countNoteElements,
+    validateNoteElementsIntegrity
+  } = useAttachmentRoles();
+  const attachmentRoleWarning = computed(() => {
+    if (imageRoleIds.value.length === 0) return '';
+    const counts = countNoteElements({
+      auxiliaryText: auxiliaryText.value,
+      answerText: answerText.value,
+      items: imageRoleIds.value,
+      getRoleIdFn: id => id,
+      roleList: attachmentRoles.value
+    });
+    return counts.questionTotal < 1 ? '请至少填写题目正文或保留一个题目附件' : '';
+  });
 
   // 试卷来源联想建议
   const paperSuggestions = ref([]);
@@ -90,6 +111,8 @@ export function useNoteCreate() {
     previewUrls,
     imageTitles,
     imageRotations,
+    imageRoleIds,
+    cycleImageRole: rawCycleImageRole,
     handleFileChange,
     removeImage,
     dragIndex,
@@ -117,6 +140,17 @@ export function useNoteCreate() {
     nextPreview,
     resetImages
   } = useNoteImages();
+
+  function cycleImageRole(idx) {
+    rawCycleImageRole(idx, {
+      auxiliaryText: auxiliaryText.value,
+      answerText: answerText.value,
+      onBlocked: (reason) => {
+        submitError.value = reason;
+        showAlert(reason);
+      }
+    });
+  }
 
   const submitting = ref(false);
   const submitError = ref('');
@@ -192,6 +226,12 @@ export function useNoteCreate() {
 
       const catsRes = await api.get('/system/paper-categories');
       if (catsRes.ok) paperCategories.value = (await catsRes.json()).data.items || [];
+
+      await loadAttachmentRoles();
+      const defRoleId = getDefaultRoleId();
+      if (defRoleId !== null) {
+        imageRoleIds.value = imageRoleIds.value.map(r => (r === null || r === undefined ? defRoleId : r));
+      }
 
       // 默认回显当前学生的当前推算学期
       const profile = currentUser.value.student_profile;
@@ -281,6 +321,19 @@ export function useNoteCreate() {
       }
     }
 
+    const elementsErr = validateNoteElementsIntegrity({
+      auxiliaryText: auxiliaryText.value,
+      answerText: answerText.value,
+      items: imageRoleIds.value,
+      getRoleIdFn: id => id,
+      roleList: attachmentRoles.value
+    });
+    if (elementsErr) {
+      submitError.value = elementsErr;
+      await showAlert(elementsErr);
+      return;
+    }
+
     const ok = await showConfirm('确定要录入这笔习题笔记吗？');
     if (!ok) return;
 
@@ -323,10 +376,17 @@ export function useNoteCreate() {
       if (auxiliaryText.value.trim()) {
         formData.append('auxiliary_text', auxiliaryText.value.trim());
       }
+      if (answerText.value.trim()) {
+        formData.append('answer_text', answerText.value.trim());
+      }
 
       for (let i = 0; i < processedFiles.length; i++) {
         formData.append('images', processedFiles[i]);
         formData.append('image_titles', imageTitles.value[i] || '');
+        const roleId = imageRoleIds.value[i] ?? getDefaultRoleId();
+        if (roleId !== null && roleId !== undefined) {
+          formData.append('image_role_ids', String(roleId));
+        }
       }
 
       const res = await api.post('/notes', formData);
@@ -336,6 +396,7 @@ export function useNoteCreate() {
         selectedPaperCategory.value = 'DAILY_HW';
         pageNumber.value = '';
         auxiliaryText.value = '';
+        answerText.value = '';
         resetImages();
         difficultyStars.value = 3;
         masteryLevel.value = 'CLUELESS';
@@ -377,9 +438,15 @@ export function useNoteCreate() {
     difficultyStars,
     isInReviewPool,
     auxiliaryText,
+    answerText,
+    attachmentRoles,
+    getRoleById,
+    attachmentRoleWarning,
     uploadFiles,
     previewUrls,
     imageTitles,
+    imageRoleIds,
+    cycleImageRole,
     submitting,
     submitError,
     sourceType,

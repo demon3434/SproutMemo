@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
@@ -30,13 +31,23 @@ import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.sproutmemo.android.data.remote.ApiClient
 import com.sproutmemo.android.data.remote.model.NoteDto
+import com.sproutmemo.android.data.sync.NoteSyncManager
+import com.sproutmemo.android.ui.components.SproutToastController
+import com.sproutmemo.android.ui.components.LocalImeScrollExtraBottomPadding
 import com.sproutmemo.android.ui.components.NoteImageLightboxDialog
+import com.sproutmemo.android.ui.components.SproutOutlinedTextField
+import com.sproutmemo.android.ui.components.SproutToastHost
 import com.sproutmemo.android.ui.components.StarRatingStickerBar
 import com.sproutmemo.android.ui.components.StationeryCard
 import com.sproutmemo.android.ui.components.StationeryIcon
 import com.sproutmemo.android.ui.components.StationeryWashiTape
 import com.sproutmemo.android.ui.components.gridPaper
 import com.sproutmemo.android.ui.theme.LocalAppColors
+import com.sproutmemo.android.stt.SproutSttHolder
+import com.sproutmemo.android.ui.components.voice.VoiceFormController
+import com.sproutmemo.android.ui.components.voice.VoiceIslandOverlay
+import com.sproutmemo.android.ui.components.voice.VoiceTargetField
+import com.sproutmemo.android.ui.components.voice.appendVoiceSearchQuery
 import kotlinx.coroutines.launch
 
 @Composable
@@ -44,59 +55,94 @@ fun NoteListScreen(
     viewModel: NoteListViewModel,
     userRole: String,
     isTabletLandscape: Boolean,
-    onEditNote: (String) -> Unit
+    onEditNote: (String) -> Unit,
+    onEditPendingCreate: (String) -> Unit = {}
 ) {
-    val selectedNoteDetail by viewModel.selectedNoteDetail.collectAsState()
+    val selectedNoteDetail by viewModel.effectiveSelectedNoteDetail.collectAsState()
+    val attachmentRoles by viewModel.attachmentRoles.collectAsState()
     val colors = LocalAppColors.current
+    val context = LocalContext.current
 
-    var showLightbox by remember { mutableStateOf(false) }
-    var lightboxUrls by remember { mutableStateOf<List<String>>(emptyList()) }
-    var lightboxSelectedIndex by remember { mutableStateOf(0) }
+    val sttCoordinator = remember(context) { SproutSttHolder.getCoordinator(context) }
+    val searchTarget = remember { VoiceTargetField("note_search", "搜索", "搜索习题", isTitleLike = true) }
+    val searchTargets = remember { listOf(searchTarget) }
+    val voiceController = remember { VoiceFormController(searchTarget) }
 
-    val semesters by viewModel.semesters.collectAsState()
-    LaunchedEffect(semesters.size) {
-        if (semesters.isNotEmpty()) {
-            viewModel.initializeDefaultFilters(userRole, viewModel.studentId.value)
+    SideEffect {
+        voiceController.captureLatchDelegate = null
+        voiceController.appendVoiceTextDelegate = { _, recognizedText ->
+            viewModel.searchQuery.value = appendVoiceSearchQuery(viewModel.searchQuery.value, recognizedText)
         }
     }
 
-    if (isTabletLandscape) {
-        Row(modifier = Modifier.fillMaxSize().gridPaper(colors.darkBg, colors.rule)) {
-            Box(modifier = Modifier.weight(0.34f).fillMaxHeight().padding(8.dp)) {
-                NoteListColumn(
-                    viewModel = viewModel,
-                    userRole = userRole,
-                    selectedNoteId = selectedNoteDetail?.id,
-                    onSelectNote = { viewModel.selectedNoteDetail.value = it }
-                )
-            }
+    var showLightbox by remember { mutableStateOf(false) }
+    var lightboxUrls by remember { mutableStateOf<List<String>>(emptyList()) }
+    var lightboxAttachmentIds by remember { mutableStateOf<List<String>>(emptyList()) }
+    var lightboxSelectedIndex by remember { mutableStateOf(0) }
 
-            Box(modifier = Modifier.weight(0.66f).fillMaxHeight().padding(8.dp)) {
-                NoteDetailPane(
-                    note = selectedNoteDetail,
-                    userRole = userRole,
-                    viewModel = viewModel,
-                    onDelete = {
-                        viewModel.deleteNote(it)
-                        viewModel.selectedNoteDetail.value = null
-                    },
-                    onEdit = onEditNote,
-                    onOpenLightbox = { urls, index ->
-                        lightboxUrls = urls
-                        lightboxSelectedIndex = index
-                        showLightbox = true
-                    }
-                )
+    LaunchedEffect(viewModel, userRole) {
+        viewModel.onScreenEntered(userRole)
+    }
+
+    if (isTabletLandscape) {
+        CompositionLocalProvider(LocalImeScrollExtraBottomPadding provides 96.dp) {
+            Row(modifier = Modifier.fillMaxSize().gridPaper(colors.darkBg, colors.rule)) {
+                Box(modifier = Modifier.weight(0.34f).fillMaxHeight().padding(8.dp)) {
+                    NoteListColumn(
+                        viewModel = viewModel,
+                        userRole = userRole,
+                        selectedNoteId = selectedNoteDetail?.id,
+                        onSelectNote = { viewModel.selectedNoteDetail.value = it },
+                        onEditPendingCreate = onEditPendingCreate
+                    )
+                    VoiceIslandOverlay(
+                        targets = searchTargets,
+                        voiceController = voiceController,
+                        sttCoordinator = sttCoordinator
+                    )
+                }
+
+                Box(modifier = Modifier.weight(0.66f).fillMaxHeight().padding(8.dp)) {
+                    NoteDetailPane(
+                        note = selectedNoteDetail,
+                        userRole = userRole,
+                        viewModel = viewModel,
+                        attachmentRoles = attachmentRoles,
+                        onDelete = {
+                            viewModel.deleteNote(it)
+                            viewModel.selectedNoteDetail.value = null
+                        },
+                        onEdit = onEditNote,
+                        onOpenScopedImages = { urls, ids, index ->
+                            lightboxUrls = urls
+                            lightboxAttachmentIds = ids
+                            lightboxSelectedIndex = index
+                            showLightbox = true
+                        }
+                    )
+                }
             }
         }
     } else {
-        Column(modifier = Modifier.fillMaxSize().gridPaper(colors.darkBg, colors.rule).padding(12.dp)) {
-            NoteListColumn(
-                viewModel = viewModel,
-                userRole = userRole,
-                selectedNoteId = selectedNoteDetail?.id,
-                onSelectNote = { viewModel.selectedNoteDetail.value = it }
-            )
+        CompositionLocalProvider(LocalImeScrollExtraBottomPadding provides 96.dp) {
+            Box(modifier = Modifier.fillMaxSize().gridPaper(colors.darkBg, colors.rule)) {
+                Column(modifier = Modifier.fillMaxSize().padding(12.dp)) {
+                    NoteListColumn(
+                        viewModel = viewModel,
+                        userRole = userRole,
+                        selectedNoteId = selectedNoteDetail?.id,
+                        onSelectNote = { viewModel.selectedNoteDetail.value = it },
+                        onEditPendingCreate = onEditPendingCreate
+                    )
+                }
+                if (selectedNoteDetail == null) {
+                    VoiceIslandOverlay(
+                        targets = searchTargets,
+                        voiceController = voiceController,
+                        sttCoordinator = sttCoordinator
+                    )
+                }
+            }
         }
 
         val noteToDetail = selectedNoteDetail
@@ -170,6 +216,7 @@ fun NoteListScreen(
                                     note = noteToDetail,
                                     userRole = userRole,
                                     viewModel = viewModel,
+                                    attachmentRoles = attachmentRoles,
                                     onDelete = {
                                         viewModel.deleteNote(it)
                                         dismissWithAnimation()
@@ -178,8 +225,9 @@ fun NoteListScreen(
                                         dismissWithAnimation()
                                         onEditNote(it)
                                     },
-                                    onOpenLightbox = { urls, index ->
+                                    onOpenScopedImages = { urls, ids, index ->
                                         lightboxUrls = urls
+                                        lightboxAttachmentIds = ids
                                         lightboxSelectedIndex = index
                                         showLightbox = true
                                     }
@@ -187,23 +235,19 @@ fun NoteListScreen(
                             }
                         }
                     }
+                    SproutToastHost()
                 }
             }
         }
     }
 
-    // Fullscreen Image Lightbox with Floating Left/Right Rotate & Persistent Saving
+    // Fullscreen Image Lightbox with Floating Left/Right Rotate & Persistent Saving (role-scoped)
     if (showLightbox && lightboxUrls.isNotEmpty()) {
-        val currentImageAttachments = remember(selectedNoteDetail?.id, selectedNoteDetail?.attachments) {
-            selectedNoteDetail?.attachments?.filter {
-                it.file_type?.equals("IMAGE", ignoreCase = true) == true
-            } ?: emptyList()
-        }
         NoteImageLightboxDialog(
             imageUrls = lightboxUrls,
             initialIndex = lightboxSelectedIndex,
             noteId = selectedNoteDetail?.id,
-            attachmentIds = currentImageAttachments.map { it.id },
+            attachmentIds = lightboxAttachmentIds,
             onNoteUpdated = { updatedNote ->
                 viewModel.applyUpdatedNote(updatedNote)
             },
@@ -217,12 +261,35 @@ fun NoteListColumn(
     viewModel: NoteListViewModel,
     userRole: String,
     selectedNoteId: String?,
-    onSelectNote: (NoteDto) -> Unit
+    onSelectNote: (NoteDto) -> Unit,
+    onEditPendingCreate: (String) -> Unit = {}
 ) {
     val notes by viewModel.notes.collectAsState()
+    val pendingCreateAll by NoteSyncManager.pendingCreateTasksFlow.collectAsState()
+    val optimisticPatches by NoteSyncManager.optimisticPatchesFlow.collectAsState()
+    val activeChildId by viewModel.studentId.collectAsState()
+    val pinnedCreates = remember(pendingCreateAll, userRole, activeChildId) {
+        if (userRole == "PARENT" && !activeChildId.isNullOrBlank()) {
+            pendingCreateAll.filter { it.targetStudentId == activeChildId }
+        } else {
+            pendingCreateAll
+        }
+    }
     val loading by viewModel.loading.collectAsState()
+    val isRefreshing by viewModel.isRefreshing.collectAsState()
     val searchQuery by viewModel.searchQuery.collectAsState()
+    val scrollResetSeq by viewModel.scrollResetSeq.collectAsState()
     val colors = LocalAppColors.current
+    val cardContext = LocalContext.current
+    val tokenManager = remember(cardContext) { ApiClient.getTokenManager(cardContext) }
+    val activeServerUrl by tokenManager.activeServerUrlFlow.collectAsState()
+    val listState = rememberLazyGridState()
+
+    LaunchedEffect(scrollResetSeq) {
+        if (scrollResetSeq > 0L) {
+            listState.scrollToItem(0)
+        }
+    }
 
     var showFilters by remember { mutableStateOf(false) }
 
@@ -231,7 +298,7 @@ fun NoteListColumn(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.fillMaxWidth()
         ) {
-            OutlinedTextField(
+            SproutOutlinedTextField(
                 value = searchQuery,
                 onValueChange = { viewModel.searchQuery.value = it },
                 placeholder = { Text("搜索...", color = colors.textSecondary) },
@@ -280,11 +347,19 @@ fun NoteListColumn(
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        if (loading) {
+        if (isRefreshing && notes.isNotEmpty()) {
+            LinearProgressIndicator(
+                modifier = Modifier.fillMaxWidth().height(2.5.dp),
+                color = colors.neonBlue
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+        }
+
+        if (loading && notes.isEmpty() && pinnedCreates.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(color = colors.neonBlue)
             }
-        } else if (notes.isEmpty()) {
+        } else if (notes.isEmpty() && pinnedCreates.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -295,18 +370,32 @@ fun NoteListColumn(
                 }
             }
         } else {
-            val cardContext = LocalContext.current
             LazyVerticalGrid(
+                state = listState,
                 columns = GridCells.Fixed(1),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
-                contentPadding = PaddingValues(top = 6.dp, bottom = 8.dp),
+                contentPadding = PaddingValues(top = 6.dp, bottom = 76.dp),
                 modifier = Modifier.weight(1f)
             ) {
-                items(notes) { note ->
+                if (pinnedCreates.isNotEmpty()) {
+                    items(pinnedCreates, key = { "pending_${it.taskId}" }) { pendingTask ->
+                        PendingCreateNoteCard(
+                            task = pendingTask,
+                            onEdit = { onEditPendingCreate(pendingTask.taskId) },
+                            onCancel = {
+                                NoteSyncManager.cancelTask(cardContext, pendingTask.taskId)
+                                SproutToastController.info("已取消本地待同步错题")
+                            }
+                        )
+                    }
+                }
+                items(notes, key = { it.id }) { note ->
                     NoteListItemCard(
                         note = note,
                         isSelected = note.id == selectedNoteId,
+                        activeServerUrl = activeServerUrl,
                         cardContext = cardContext,
+                        hasPendingSync = note.id in optimisticPatches,
                         onSelect = { onSelectNote(note) }
                     )
                 }
@@ -330,7 +419,7 @@ fun NoteListColumn(
                         onClick = {
                             if (currentPage > 1) {
                                 viewModel.page.value = currentPage - 1
-                                viewModel.fetchNotes()
+                                viewModel.fetchNotes(scrollToTop = true)
                             }
                         },
                         enabled = currentPage > 1,
@@ -349,7 +438,7 @@ fun NoteListColumn(
                         onClick = {
                             if (currentPage < totalPages) {
                                 viewModel.page.value = currentPage + 1
-                                viewModel.fetchNotes()
+                                viewModel.fetchNotes(scrollToTop = true)
                             }
                         },
                         enabled = currentPage < totalPages,

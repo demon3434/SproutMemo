@@ -9,10 +9,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -20,25 +22,57 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.sproutmemo.android.data.remote.ApiClient
+import com.sproutmemo.android.data.remote.model.AttachmentDto
 import com.sproutmemo.android.data.remote.model.NoteDto
+import com.sproutmemo.android.ui.components.NoteAttachmentRotator
 import com.sproutmemo.android.ui.components.StarRatingStickerBar
 import com.sproutmemo.android.ui.components.StationeryCard
 import com.sproutmemo.android.ui.components.StationeryIcon
 import com.sproutmemo.android.ui.components.StationeryWashiTape
 import com.sproutmemo.android.ui.theme.LocalAppColors
 
+internal data class NoteCardMediaSummary(
+    val coverImages: List<AttachmentDto>,
+    val totalImageCount: Int,
+    val audiosCount: Int,
+    val videosCount: Int
+) {
+    val coverThumbnailRelativePath: String?
+        get() = coverImages.firstOrNull()?.let { att ->
+            att.thumbnail_path?.takeIf { it.isNotBlank() } ?: att.storage_path
+        }
+}
+
+internal fun resolveNoteCardMediaSummary(attachments: List<AttachmentDto>): NoteCardMediaSummary {
+    val allImages = attachments.filter { it.file_type?.equals("IMAGE", ignoreCase = true) == true }
+    val coverImages = allImages.filter { it.role?.is_spoiler != true }
+    val audiosCount = attachments.count { it.file_type?.equals("AUDIO", ignoreCase = true) == true }
+    val videosCount = attachments.count { it.file_type?.equals("VIDEO", ignoreCase = true) == true }
+    return NoteCardMediaSummary(
+        coverImages = coverImages,
+        totalImageCount = allImages.size,
+        audiosCount = audiosCount,
+        videosCount = videosCount
+    )
+}
+
 @Composable
 fun NoteListItemCard(
     note: NoteDto,
     isSelected: Boolean,
+    activeServerUrl: String,
     cardContext: Context,
+    hasPendingSync: Boolean = false,
     onSelect: () -> Unit
 ) {
     val colors = LocalAppColors.current
     val containerBg = if (isSelected) lerp(colors.cardBg, colors.neonBlue, 0.12f) else colors.cardBg
     val headerBg = if (isSelected) lerp(colors.paper2, colors.neonBlue, 0.14f) else colors.paper2
-    val imageAttachments = note.attachments.filter { it.file_type?.equals("IMAGE", ignoreCase = true) == true }
+    val mediaSummary = remember(note.id, note.attachments) {
+        resolveNoteCardMediaSummary(note.attachments)
+    }
 
     Box(modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) {
         StationeryCard(
@@ -99,8 +133,22 @@ fun NoteListItemCard(
                     }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
+                        if (hasPendingSync) {
+                            Box(
+                                modifier = Modifier
+                                    .background(colors.neonAmber.copy(alpha = 0.16f), RoundedCornerShape(6.dp))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = "待同步",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = colors.neonAmber
+                                )
+                            }
+                        }
                         StationeryIcon(name = masteryIcon, size = 15.dp, tint = masteryColor)
                         Text(
                             text = masteryText,
@@ -121,7 +169,19 @@ fun NoteListItemCard(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.Top
                 ) {
-                    if (imageAttachments.isNotEmpty()) {
+                    val coverRelPath = mediaSummary.coverThumbnailRelativePath
+                    if (coverRelPath != null) {
+                        val coverUrl = remember(activeServerUrl, coverRelPath) {
+                            ApiClient.buildFullAttachmentUrl(activeServerUrl, coverRelPath)
+                        }
+                        val coverRequest = remember(cardContext, coverUrl) {
+                            ImageRequest.Builder(cardContext)
+                                .data(coverUrl)
+                                .crossfade(true)
+                                .build()
+                        }
+                        val coverId = mediaSummary.coverImages.firstOrNull()?.id
+                        val optDeg = if (!coverId.isNullOrBlank()) NoteAttachmentRotator.optimisticRotations[coverId] ?: 0f else 0f
                         Box(
                             modifier = Modifier
                                 .size(68.dp)
@@ -129,12 +189,14 @@ fun NoteListItemCard(
                                 .border(1.5.dp, colors.rule, RoundedCornerShape(10.dp))
                         ) {
                             AsyncImage(
-                                model = ApiClient.getFullAttachmentUrl(cardContext, imageAttachments.first().storage_path),
+                                model = coverRequest,
                                 contentDescription = "thumb",
                                 contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer { rotationZ = optDeg }
                             )
-                            if (imageAttachments.size > 1) {
+                            if (mediaSummary.coverImages.size > 1) {
                                 Box(
                                     modifier = Modifier
                                         .align(Alignment.BottomEnd)
@@ -143,7 +205,7 @@ fun NoteListItemCard(
                                         .padding(horizontal = 5.dp, vertical = 1.dp)
                                 ) {
                                     Text(
-                                        text = "+${imageAttachments.size - 1}",
+                                        text = "+${mediaSummary.coverImages.size - 1}",
                                         fontSize = 10.5.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = Color.White
@@ -224,9 +286,9 @@ fun NoteListItemCard(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        val imagesCount = imageAttachments.size
-                        val audiosCount = note.attachments.count { it.file_type?.equals("AUDIO", ignoreCase = true) == true }
-                        val videosCount = note.attachments.count { it.file_type?.equals("VIDEO", ignoreCase = true) == true }
+                        val imagesCount = mediaSummary.totalImageCount
+                        val audiosCount = mediaSummary.audiosCount
+                        val videosCount = mediaSummary.videosCount
 
                         if (imagesCount > 0) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {

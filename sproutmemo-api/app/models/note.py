@@ -1,9 +1,24 @@
 import uuid
 from datetime import datetime, timezone
-from sqlalchemy import String, Integer, ForeignKey, DateTime, Boolean, Numeric, Text, Uuid, ForeignKeyConstraint
+from sqlalchemy import String, Integer, SmallInteger, ForeignKey, DateTime, Boolean, Numeric, Text, Uuid, ForeignKeyConstraint, Index
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.session import Base
+
+
+class AttachmentRole(Base):
+    """附件用途角色维度表 (如：题目、答案解析、提示等，严禁在代码中硬编码)"""
+    __tablename__ = "attachment_roles"
+
+    id: Mapped[int] = mapped_column(SmallInteger, primary_key=True, autoincrement=False)
+    code: Mapped[str] = mapped_column(String(20), unique=True, nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(30), nullable=False)
+    short_label: Mapped[str] = mapped_column(String(10), nullable=False)
+    color_token: Mapped[str] = mapped_column(String(30), nullable=False)
+    is_default: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    is_spoiler: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    sort_order: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, index=True)
 
 
 class Note(Base):
@@ -30,6 +45,7 @@ class Note(Base):
     )
     page_number: Mapped[str | None] = mapped_column(String(50), nullable=True)
     auxiliary_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    answer_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     difficulty_stars: Mapped[float] = mapped_column(Numeric(2, 1), default=1.0, nullable=False)
     mastery_level: Mapped[str] = mapped_column(String(20), nullable=False)  # CLUELESS, PARTIAL, MASTERED
     exclude_from_review: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
@@ -57,6 +73,13 @@ class Note(Base):
             ondelete="SET NULL",
             name="fk_note_question_source_composite"
         ),
+        Index(
+            "ix_notes_student_deleted_sem_created",
+            "student_id",
+            "is_deleted",
+            "semester_id",
+            "created_at",
+        ),
     )
 
     # Relationships
@@ -79,11 +102,16 @@ class Attachment(Base):
     note_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("notes.id", ondelete="CASCADE"), nullable=False, index=True
     )
+    role_id: Mapped[int] = mapped_column(
+        SmallInteger, ForeignKey("attachment_roles.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
     file_type: Mapped[str] = mapped_column(String(20), nullable=False)  # IMAGE, AUDIO, VIDEO
     storage_path: Mapped[str] = mapped_column(String(255), nullable=False)
+    thumbnail_path: Mapped[str | None] = mapped_column(String(255), nullable=True)
     original_name: Mapped[str] = mapped_column(String(255), nullable=False)
     title: Mapped[str | None] = mapped_column(String(255), nullable=True)
     file_size: Mapped[int] = mapped_column(nullable=False)
+    sha256: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     sort_order: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     duration: Mapped[int | None] = mapped_column(Integer, nullable=True)  # Duration in seconds for audio/video
     created_at: Mapped[datetime] = mapped_column(
@@ -92,3 +120,4 @@ class Attachment(Base):
 
     # Relationships
     note: Mapped["Note"] = relationship("Note", back_populates="attachments")
+    role: Mapped["AttachmentRole"] = relationship("AttachmentRole", lazy="joined")

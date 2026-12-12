@@ -1,8 +1,14 @@
-import { ref, computed, watch } from 'vue';
+import { ref, computed, watch, onMounted } from 'vue';
 import { api } from '../services/api.js';
 import { showConfirm, showAlert, showThreeButtonConfirm } from '../services/dialog.js';
 import { useNoteDetailMedia } from './useNoteDetailMedia.js';
-import { saveNoteDetailEdits, getAbsoluteUrl, masteryName } from './useNoteDetailSave.js';
+import { useAttachmentRoles } from '../composables/useAttachmentRoles.js';
+import {
+  saveNoteDetailEdits,
+  checkNoteDetailChanges,
+  getAbsoluteUrl,
+  masteryName
+} from './useNoteDetailSave.js';
 
 export function useNoteDetail(props, emit, currentUser) {
   const isEditMode = ref(false);
@@ -29,6 +35,8 @@ export function useNoteDetail(props, emit, currentUser) {
   const editMasteryLevel = ref('CLUELESS');
   const editIsInReviewPool = ref(true);
   const editAuxiliaryText = ref('');
+  const editAnswerText = ref('');
+  const { attachmentRoles, loadAttachmentRoles, getRoleById } = useAttachmentRoles();
 
   // 编辑联动数据缓存
   const editSubjects = ref([]);
@@ -47,7 +55,10 @@ export function useNoteDetail(props, emit, currentUser) {
     }, 200);
   }
 
-  const media = useNoteDetailMedia(props, emit, isEditMode);
+  const media = useNoteDetailMedia(props, emit, isEditMode, {
+    auxiliaryText: editAuxiliaryText,
+    answerText: editAnswerText
+  });
   const {
     combinedMediaList,
     deleteAttachmentIds
@@ -90,50 +101,30 @@ export function useNoteDetail(props, emit, currentUser) {
   });
 
   // 检测修改发生状态
-  const hasChanges = computed(() => {
-    if (!isEditMode.value) return false;
-    if (!props.note) return false;
-    
-    // 文本比较
-    if ((editAuxiliaryText.value || '') !== (props.note.auxiliary_text || '')) return true;
-    
-    // 字段比较
-    if (editSemesterId.value !== props.note.semester_id) return true;
-    if (editSubjectId.value !== props.note.subject_id) return true;
-    if (editUnitCode.value !== props.note.unit_code) return true;
-    if (editPageNumber.value !== (props.note.page_number || '')) return true;
-    if (editDifficultyStars.value !== Math.round(props.note.difficulty_stars)) return true;
-    if (editMasteryLevel.value !== props.note.mastery_level) return true;
-    if (editIsInReviewPool.value !== !props.note.exclude_from_review) return true;
-    
-    // 来源比较
-    if (editSourceType.value === 'BOOK') {
-      if (editBookId.value !== (props.note.question_source_id || '')) return true;
-    } else {
-      if (editSourcePaperName.value !== (props.note.source_paper_name || '')) return true;
-      const originalCat = props.note.paper_category || 'DAILY_HW';
-      if (editPaperCategory.value !== originalCat) return true;
-    }
+  const hasChanges = computed(() => checkNoteDetailChanges({
+    isEditMode: isEditMode.value,
+    note: props.note,
+    editAuxiliaryText: editAuxiliaryText.value,
+    editAnswerText: editAnswerText.value,
+    editSemesterId: editSemesterId.value,
+    editSubjectId: editSubjectId.value,
+    editUnitCode: editUnitCode.value,
+    editPageNumber: editPageNumber.value,
+    editDifficultyStars: editDifficultyStars.value,
+    editMasteryLevel: editMasteryLevel.value,
+    editIsInReviewPool: editIsInReviewPool.value,
+    editSourceType: editSourceType.value,
+    editBookId: editBookId.value,
+    editSourcePaperName: editSourcePaperName.value,
+    editPaperCategory: editPaperCategory.value,
+    deleteAttachmentIds: deleteAttachmentIds.value,
+    combinedMediaList: combinedMediaList.value
+  }));
 
-    // 附件队列改变比较 (已有项数量或者是否存在新增文件/图片旋转/标题改变)
-    if (deleteAttachmentIds.value.length > 0) return true;
-    if (combinedMediaList.value.some(item => item.isNew)) return true;
-    if (combinedMediaList.value.some(item => item.file_type === 'IMAGE' && ((item.rotation || 0) % 360 !== 0))) return true;
-
-    // 检查顺序或标题是否改变
-    const originalAttachments = props.note.attachments || [];
-    if (combinedMediaList.value.length !== originalAttachments.length) return true;
-    for (let i = 0; i < combinedMediaList.value.length; i++) {
-      if (combinedMediaList.value[i].id !== originalAttachments[i].id) return true;
-      if ((combinedMediaList.value[i].title || '') !== (originalAttachments[i].title || '')) return true;
-    }
-    
-    return false;
-  });
-
-  // 监听 note 改变，自动退出编辑状态
-  watch(() => props.note, () => {
+  // 监听 note 改变，自动退出编辑状态；仅当切换不同笔记时重置防剧透折叠状态
+  watch(() => props.note, (newNote, oldNote) => {
     isEditMode.value = false;
+    if (newNote?.id !== oldNote?.id) media.resetPreviewSpoilers();
   });
 
   // ── 预览页直接修改快捷更新 ──
@@ -238,6 +229,7 @@ export function useNoteDetail(props, emit, currentUser) {
     editMasteryLevel.value = props.note.mastery_level || 'CLUELESS';
     editIsInReviewPool.value = !props.note.exclude_from_review;
     editAuxiliaryText.value = props.note.auxiliary_text || '';
+    editAnswerText.value = props.note.answer_text || '';
 
     // 判断来源类型并回显
     if (props.note.source_paper_name) {
@@ -260,8 +252,11 @@ export function useNoteDetail(props, emit, currentUser) {
       original_name: att.original_name,
       file_size: att.file_size,
       title: att.title || '',
+      role_id: att.role_id,
+      role: att.role || null,
       rotation: 0
     }));
+    media.normalizeMediaOrder();
     deleteAttachmentIds.value = [];
 
     // 加载编辑表单联动数据
@@ -309,6 +304,8 @@ export function useNoteDetail(props, emit, currentUser) {
 
       const catsRes = await api.get('/system/paper-categories');
       if (catsRes.ok) paperCategories.value = (await catsRes.json()).data.items || [];
+
+      await loadAttachmentRoles();
     } catch (err) {
       console.error(err);
     }
@@ -441,13 +438,20 @@ export function useNoteDetail(props, emit, currentUser) {
       editMasteryLevel,
       editIsInReviewPool,
       editAuxiliaryText,
+      editAnswerText,
       combinedMediaList,
       deleteAttachmentIds
     });
   }
 
+  onMounted(() => {
+    loadAttachmentRoles();
+  });
+
   return {
     ...media,
+    attachmentRoles,
+    getRoleById,
     isEditMode,
     saving,
     submitError,
@@ -469,6 +473,7 @@ export function useNoteDetail(props, emit, currentUser) {
     editMasteryLevel,
     editIsInReviewPool,
     editAuxiliaryText,
+    editAnswerText,
     editSubjects,
     editBooks,
     hoverStars,

@@ -10,6 +10,7 @@ import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.net.Uri
 import android.util.Log
+import com.sproutmemo.android.data.local.StorageDirs
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
@@ -17,14 +18,16 @@ import java.nio.ByteBuffer
 class MediaCompressor(private val context: Context) {
     private val TAG = "MediaCompressor"
 
-    fun compressImage(inputUri: Uri, rotationDegrees: Float = 0f): File? {
-        return FileUtils.compressImage(context, inputUri, rotationDegrees)
+    fun compressImage(inputUri: Uri, rotationDegrees: Float = 0f, outputDir: File? = null): File? {
+        return FileUtils.compressImage(context, inputUri, rotationDegrees, outputDir)
     }
 
-    fun compressVideo(inputUri: Uri, resolution: String = "720p"): File? {
-        val cacheDir = context.cacheDir
+    fun compressVideo(inputUri: Uri, resolution: String = "720p", outputDir: File? = null): File? {
+        val scopedCache = StorageDirs.userMediaCacheDir(context)
+        val targetDir = (outputDir ?: scopedCache).apply { if (!exists()) mkdirs() }
+        val cacheDir = scopedCache
         val muxerOutputFile = File(cacheDir, "VID_muxer_${System.currentTimeMillis()}.mp4")
-        val finalOutputFile = File(cacheDir, "VID_${System.currentTimeMillis()}.mp4")
+        val finalOutputFile = File(targetDir, "VID_${System.currentTimeMillis()}.mp4")
 
         if (resolution == "original") {
             try {

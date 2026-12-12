@@ -5,7 +5,9 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.sproutmemo.android.data.remote.ApiClient
 import com.sproutmemo.android.data.remote.DiagnosticLogger
+import com.sproutmemo.android.data.remote.SessionMetadataRepository
 import com.sproutmemo.android.data.remote.model.NoteDto
+import com.sproutmemo.android.data.remote.model.AttachmentRoleDto
 import com.sproutmemo.android.data.remote.model.ReviewSessionDto
 import com.sproutmemo.android.data.remote.model.StageDto
 import com.sproutmemo.android.data.remote.model.SemesterDto
@@ -16,6 +18,8 @@ import com.sproutmemo.android.data.remote.model.UnitDto
 import com.sproutmemo.android.data.remote.model.RecentStatRowDto
 import com.sproutmemo.android.data.remote.model.UserDto
 import com.sproutmemo.android.data.remote.model.SubjectDto
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -60,6 +64,7 @@ class ReviewViewModel(application: Application) : AndroidViewModel(application) 
     val historyYearMonth = MutableStateFlow<String?>(getCurrentYearMonth())
     val historySubjectId = MutableStateFlow<String?>(null)
     val allSubjects = MutableStateFlow<List<SubjectDto>>(emptyList())
+    val attachmentRoles = MutableStateFlow<List<AttachmentRoleDto>>(emptyList())
 
     private fun getCurrentYearMonth(): String {
         val calendar = java.util.Calendar.getInstance()
@@ -72,6 +77,15 @@ class ReviewViewModel(application: Application) : AndroidViewModel(application) 
         checkActiveSession()
         loadMetadata()
         loadUnits()
+        loadAttachmentRoles()
+    }
+
+    fun loadAttachmentRoles() {
+        viewModelScope.launch {
+            SessionMetadataRepository.getAttachmentRoles(apiService)?.let {
+                attachmentRoles.value = it
+            }
+        }
     }
 
     fun loadAllSubjects() {
@@ -89,15 +103,10 @@ class ReviewViewModel(application: Application) : AndroidViewModel(application) 
 
     fun loadHistorySubjects(semesterId: String) {
         viewModelScope.launch {
-            try {
-                val res = apiService.getSemesterSubjects(semesterId = semesterId)
-                if (res.isSuccessful && res.body()?.code == 200) {
-                    allSubjects.value = res.body()?.data?.items?.mapNotNull { it.subject } ?: emptyList()
-                } else {
-                    loadAllSubjects()
-                }
-            } catch (e: Exception) {
-                e.printStackTrace()
+            val items = SessionMetadataRepository.getSemesterSubjects(apiService, semesterId)
+            if (items != null) {
+                allSubjects.value = items.mapNotNull { it.subject }
+            } else {
                 loadAllSubjects()
             }
         }
@@ -106,33 +115,22 @@ class ReviewViewModel(application: Application) : AndroidViewModel(application) 
     fun loadMetadata() {
         viewModelScope.launch {
             try {
-                val stageRes = apiService.getStages()
-                if (stageRes.isSuccessful && stageRes.body()?.code == 200) {
-                    stages.value = stageRes.body()?.data?.items ?: emptyList()
+                val (stageList, semesterList, user) = coroutineScope {
+                    val stageDef = async { SessionMetadataRepository.getStages(apiService) }
+                    val semDef = async { SessionMetadataRepository.getSemesters(apiService) }
+                    val userDef = async { SessionMetadataRepository.getCurrentUser(apiService) }
+                    Triple(stageDef.await(), semDef.await(), userDef.await())
                 }
+                if (stageList != null) stages.value = stageList
+                semesters.value = semesterList ?: emptyList()
 
-                val semRes = apiService.getSemesters()
-                val semesterList = if (semRes.isSuccessful && semRes.body()?.code == 200) {
-                    semRes.body()?.data?.items ?: emptyList()
-                } else {
-                    emptyList()
-                }
-                semesters.value = semesterList
-
-                // Initialize semester based on current student profile
-                val userRes = apiService.getCurrentUser()
-                if (userRes.isSuccessful && userRes.body()?.code == 200) {
-                    val user = userRes.body()?.data
-                    if (user != null) {
-                        if (user.role == "STUDENT") {
-                            val enrollmentYear = user.student_profile?.enrollment_year ?: user.enrollment_year
-                            val semesterOffset = user.student_profile?.semester_offset ?: user.semester_offset ?: 0
-                            initializeFiltersForStudent(enrollmentYear, semesterOffset)
-                        } else if (user.role == "PARENT") {
-                            // Parent will load via loadBoundChildren -> onChildSelected
-                        } else {
-                            loadAllSubjects()
-                        }
+                if (user != null) {
+                    if (user.role == "STUDENT") {
+                        val enrollmentYear = user.student_profile?.enrollment_year ?: user.enrollment_year
+                        val semesterOffset = user.student_profile?.semester_offset ?: user.semester_offset ?: 0
+                        initializeFiltersForStudent(enrollmentYear, semesterOffset)
+                    } else if (user.role != "PARENT") {
+                        loadAllSubjects()
                     }
                 } else {
                     loadAllSubjects()
@@ -151,13 +149,8 @@ class ReviewViewModel(application: Application) : AndroidViewModel(application) 
 
         if (semesterId.isNotBlank()) {
             viewModelScope.launch {
-                try {
-                    val subRes = apiService.getSemesterSubjects(semesterId = semesterId)
-                    if (subRes.isSuccessful && subRes.body()?.code == 200) {
-                        subjects.value = subRes.body()?.data?.items ?: emptyList()
-                    }
-                } catch (e: Exception) {
-                    e.printStackTrace()
+                SessionMetadataRepository.getSemesterSubjects(apiService, semesterId)?.let {
+                    subjects.value = it
                 }
             }
         }
@@ -330,13 +323,8 @@ class ReviewViewModel(application: Application) : AndroidViewModel(application) 
 
     fun loadUnits() {
         viewModelScope.launch {
-            try {
-                val res = apiService.getUnits()
-                if (res.isSuccessful && res.body()?.code == 200) {
-                    units.value = res.body()?.data?.items ?: emptyList()
-                }
-            } catch (e: Exception) {
-                e.printStackTrace()
+            SessionMetadataRepository.getUnits(apiService)?.let {
+                units.value = it
             }
         }
     }
@@ -392,17 +380,10 @@ class ReviewViewModel(application: Application) : AndroidViewModel(application) 
     fun loadBoundChildren(userRole: String) {
         if (userRole != "PARENT") return
         viewModelScope.launch {
-            try {
-                val res = apiService.getBoundChildren()
-                if (res.isSuccessful && res.body()?.code == 200) {
-                    val list = res.body()?.data?.items ?: emptyList()
-                    boundChildren.value = list
-                    if (list.isNotEmpty() && selectedChildId.value == null) {
-                        onChildSelected(list[0].id)
-                    }
-                }
-            } catch (e: Exception) {
-                e.printStackTrace()
+            val list = SessionMetadataRepository.getBoundChildren(apiService) ?: return@launch
+            boundChildren.value = list
+            if (list.isNotEmpty() && selectedChildId.value == null) {
+                onChildSelected(list[0].id)
             }
         }
     }

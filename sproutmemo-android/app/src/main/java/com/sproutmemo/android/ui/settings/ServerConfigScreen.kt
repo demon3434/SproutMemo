@@ -1,7 +1,6 @@
 package com.sproutmemo.android.ui.settings
 
-import android.widget.Toast
-import androidx.compose.foundation.background
+import com.sproutmemo.android.ui.components.SproutToastController
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -15,20 +14,52 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.sproutmemo.android.data.local.TokenManager
+import com.sproutmemo.android.data.local.NoteDraftStore
+import com.sproutmemo.android.data.local.UnsyncedDraftSummary
 import com.sproutmemo.android.data.remote.ApiClient
+import com.sproutmemo.android.data.remote.DualEndpointProbeDecision
 import com.sproutmemo.android.data.remote.NetworkProbe
+import com.sproutmemo.android.data.remote.NetworkProbeManager
 import com.sproutmemo.android.data.remote.NsdHelper
+import com.sproutmemo.android.data.remote.normalizeServerUrl
+import com.sproutmemo.android.ui.components.ServerEndpointsMismatchDialog
+import com.sproutmemo.android.ui.components.ServerFingerprintUnknownDialog
+import com.sproutmemo.android.ui.components.ServerSwitchConfirmDialog
+import com.sproutmemo.android.ui.components.SproutOutlinedTextField
 import com.sproutmemo.android.ui.components.StationeryCard
 import com.sproutmemo.android.ui.components.StationeryIcon
 import com.sproutmemo.android.ui.components.gridPaper
 import com.sproutmemo.android.ui.theme.LocalAppColors
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private data class SwitchConfirmState(
+    val intraUrl: String,
+    val extraUrl: String,
+    val decision: DualEndpointProbeDecision.ResolvedServer,
+    val draftSummary: UnsyncedDraftSummary
+)
+
+private data class UnknownFingerprintState(
+    val isUnreachable: Boolean,
+    val intraUrl: String,
+    val extraUrl: String,
+    val preferredUrl: String,
+    val draftSummary: UnsyncedDraftSummary
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ServerConfigScreen(
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onConfirmServerSwitchReset: (
+        intraUrl: String,
+        extraUrl: String,
+        preferredUrl: String,
+        serverId: String?,
+        resolvedDecision: DualEndpointProbeDecision.ResolvedServer?
+    ) -> Unit = { _, _, _, _, _ -> }
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -41,9 +72,70 @@ fun ServerConfigScreen(
     var testing by remember { mutableStateOf(false) }
     var isDiscovering by remember { mutableStateOf(false) }
 
+    var mismatchDialogState by remember { mutableStateOf<DualEndpointProbeDecision.MismatchedEndpoints?>(null) }
+    var switchConfirmState by remember { mutableStateOf<SwitchConfirmState?>(null) }
+    var unknownFingerprintState by remember { mutableStateOf<UnknownFingerprintState?>(null) }
+
     LaunchedEffect(Unit) {
+        tokenManager.ensureInitialized()
         intranetUrl = tokenManager.getIntranetUrlSync()
         extranetUrl = tokenManager.getExtranetUrlSync()
+    }
+
+    mismatchDialogState?.let { mismatch ->
+        ServerEndpointsMismatchDialog(
+            intranetUrl = mismatch.intranetResult.url,
+            intranetServerId = mismatch.intranetResult.normalizedServerId,
+            extranetUrl = mismatch.extranetResult.url,
+            extranetServerId = mismatch.extranetResult.normalizedServerId,
+            onDismiss = { mismatchDialogState = null }
+        )
+    }
+
+    switchConfirmState?.let { pending ->
+        ServerSwitchConfirmDialog(
+            draftSummary = pending.draftSummary,
+            targetUrl = pending.decision.preferredUrl,
+            onConfirmSwitch = {
+                switchConfirmState = null
+                onConfirmServerSwitchReset(
+                    pending.intraUrl,
+                    pending.extraUrl,
+                    pending.decision.preferredUrl,
+                    pending.decision.serverId,
+                    pending.decision
+                )
+            },
+            onDismiss = { switchConfirmState = null }
+        )
+    }
+
+    unknownFingerprintState?.let { unknown ->
+        ServerFingerprintUnknownDialog(
+            isUnreachable = unknown.isUnreachable,
+            draftSummary = unknown.draftSummary,
+            onSaveKeepSession = {
+                unknownFingerprintState = null
+                scope.launch {
+                    tokenManager.saveServerUrls(unknown.intraUrl, unknown.extraUrl, unknown.preferredUrl)
+                    ApiClient.updateBaseUrl(context)
+                    NetworkProbeManager.syncStatusFromPreferences(context)
+                    SproutToastController.success("配置已保存")
+                    onBack()
+                }
+            },
+            onSaveAndResetSession = {
+                unknownFingerprintState = null
+                onConfirmServerSwitchReset(
+                    unknown.intraUrl,
+                    unknown.extraUrl,
+                    unknown.preferredUrl,
+                    null,
+                    null
+                )
+            },
+            onDismiss = { unknownFingerprintState = null }
+        )
     }
 
     Column(
@@ -53,7 +145,6 @@ fun ServerConfigScreen(
             .padding(16.dp)
             .verticalScroll(rememberScrollState())
     ) {
-        // Header
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -63,12 +154,10 @@ fun ServerConfigScreen(
             Text("配置服务地址", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = colors.textPrimary)
         }
 
-        StationeryCard(
-            modifier = Modifier.fillMaxWidth()
-        ) {
+        StationeryCard(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp)) {
                 Text(
-                    text = "请在此配置知拾服务端的连通地址。系统将优先尝试内网，连接失败时自动尝试备用外网。",
+                    text = "请在此配置知拾服务端的连通地址。保存前将校验内外网实例指纹，防止跨服切换导致数据混淆。",
                     fontSize = 13.sp,
                     color = colors.textSecondary
                 )
@@ -85,7 +174,7 @@ fun ServerConfigScreen(
                     cursorColor = colors.neonBlue
                 )
 
-                OutlinedTextField(
+                SproutOutlinedTextField(
                     value = intranetUrl,
                     onValueChange = { intranetUrl = it },
                     label = { Text("内网服务地址 (LAN URL)") },
@@ -108,10 +197,10 @@ fun ServerConfigScreen(
                                 if (!found.isNullOrBlank()) {
                                     intranetUrl = found
                                     testResult = "成功扫描到局域网服务：$found (已填入文本框)"
-                                    Toast.makeText(context, "成功扫描到内网服务并已填入", Toast.LENGTH_SHORT).show()
+                                    SproutToastController.success("成功扫描到内网服务并已填入")
                                 } else {
                                     testResult = "未在局域网内扫描到 SproutMemo 服务 (mDNS)，请确认手机与服务端处于同一 Wi-Fi 网络"
-                                    Toast.makeText(context, "未扫描到局域网服务", Toast.LENGTH_SHORT).show()
+                                    SproutToastController.warning("未扫描到局域网服务")
                                 }
                             } catch (e: Exception) {
                                 testResult = "mDNS 扫描异常: ${e.localizedMessage}"
@@ -142,7 +231,7 @@ fun ServerConfigScreen(
 
                 Spacer(modifier = Modifier.height(16.dp))
 
-                OutlinedTextField(
+                SproutOutlinedTextField(
                     value = extranetUrl,
                     onValueChange = { extranetUrl = it },
                     label = { Text("外网服务地址 (WAN URL)") },
@@ -159,7 +248,11 @@ fun ServerConfigScreen(
                         text = testResult,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
-                        color = if (testResult.contains("成功")) colors.neonGreen else colors.neonRed
+                        color = when {
+                            testResult.contains("不一致") || testResult.contains("失败") || testResult.contains("不可达") -> colors.neonRed
+                            testResult.contains("成功") -> colors.neonGreen
+                            else -> colors.textSecondary
+                        }
                     )
                 }
 
@@ -171,26 +264,37 @@ fun ServerConfigScreen(
                 ) {
                     OutlinedButton(
                         onClick = {
-                            if (intranetUrl.isBlank() && extranetUrl.isBlank()) {
+                            val cleanIntra = normalizeServerUrl(intranetUrl)
+                            val cleanExtra = normalizeServerUrl(extranetUrl)
+                            if (cleanIntra.isBlank() && cleanExtra.isBlank()) {
                                 testResult = "请输入至少一个服务地址"
                                 return@OutlinedButton
                             }
                             testing = true
-                            testResult = "正在测试连通性..."
+                            testResult = "正在测试连通性与服务器指纹..."
                             scope.launch {
-                                val intraOk = if (intranetUrl.isNotBlank()) NetworkProbe.probeUrl(intranetUrl) else false
-                                val extraOk = if (extranetUrl.isNotBlank()) NetworkProbe.probeUrl(extranetUrl) else false
+                                val intraProbe = if (cleanIntra.isNotBlank()) NetworkProbe.probePing(cleanIntra) else null
+                                val extraProbe = if (cleanExtra.isNotBlank()) NetworkProbe.probePing(cleanExtra) else null
                                 testing = false
-                                
-                                val sb = java.lang.StringBuilder()
-                                if (intranetUrl.isNotBlank()) {
-                                    sb.append("内网: ").append(if (intraOk) "连通成功" else "连通失败")
+
+                                val lines = buildList {
+                                    if (intraProbe != null) {
+                                        val fp = intraProbe.normalizedServerId?.take(8)?.let { " #$it" }.orEmpty()
+                                        add("内网: " + if (intraProbe.isReachable) "连通成功$fp" else "连通失败")
+                                    }
+                                    if (extraProbe != null) {
+                                        val fp = extraProbe.normalizedServerId?.take(8)?.let { " #$it" }.orEmpty()
+                                        add("外网: " + if (extraProbe.isReachable) "连通成功$fp" else "连通失败")
+                                    }
+                                    if (intraProbe?.isReachable == true && extraProbe?.isReachable == true) {
+                                        if (intraProbe.normalizedServerId != extraProbe.normalizedServerId) {
+                                            add("警告: 内外网服务器指纹不一致！")
+                                        } else if (intraProbe.normalizedServerId != null) {
+                                            add("指纹校验: 内外网属于同一服务端实例")
+                                        }
+                                    }
                                 }
-                                if (extranetUrl.isNotBlank()) {
-                                    if (sb.isNotEmpty()) sb.append("\n")
-                                    sb.append("外网: ").append(if (extraOk) "连通成功" else "连通失败")
-                                }
-                                testResult = sb.toString()
+                                testResult = lines.joinToString("\n")
                             }
                         },
                         enabled = !testing && !isDiscovering,
@@ -203,12 +307,77 @@ fun ServerConfigScreen(
 
                     Button(
                         onClick = {
+                            val cleanIntra = normalizeServerUrl(intranetUrl)
+                            val cleanExtra = normalizeServerUrl(extranetUrl)
+                            if (cleanIntra.isBlank() && cleanExtra.isBlank()) {
+                                testResult = "请输入至少一个服务地址"
+                                return@Button
+                            }
+                            testing = true
+                            testResult = "正在核验服务器实例指纹..."
                             scope.launch {
-                                val active = if (intranetUrl.isNotBlank()) intranetUrl else extranetUrl
-                                tokenManager.saveServerUrls(intranetUrl, extranetUrl, active)
-                                com.sproutmemo.android.data.remote.NetworkProbeManager.probeAndSelectBestUrl(context)
-                                Toast.makeText(context, "配置已保存", Toast.LENGTH_SHORT).show()
-                                onBack()
+                                try {
+                                    val decision = NetworkProbe.probeDualEndpoints(cleanIntra, cleanExtra)
+                                    var currentServerId = tokenManager.getActiveServerIdSync()?.trim()?.takeIf { it.isNotEmpty() }
+                                    if (currentServerId == null) {
+                                        val oldUrl = normalizeServerUrl(tokenManager.getActiveServerUrlSync())
+                                        if (oldUrl.isNotBlank()) {
+                                            val oldProbe = NetworkProbe.probePing(oldUrl, 1200L)
+                                            oldProbe.normalizedServerId?.takeIf { oldProbe.isReachable }?.let {
+                                                currentServerId = it
+                                                tokenManager.saveActiveServerId(it)
+                                                tokenManager.saveCachedAnchorServerId(it)
+                                            }
+                                        }
+                                    }
+
+                                    when (decision) {
+                                        is DualEndpointProbeDecision.MismatchedEndpoints -> {
+                                            testResult = "内外网服务器指纹不一致，已拦截保存"
+                                            mismatchDialogState = decision
+                                        }
+                                        is DualEndpointProbeDecision.ResolvedServer -> {
+                                            val sameServer = currentServerId == null || currentServerId == decision.serverId
+                                            if (sameServer) {
+                                                tokenManager.saveServerUrls(cleanIntra, cleanExtra, decision.preferredUrl)
+                                                tokenManager.saveActiveServerId(decision.serverId)
+                                                tokenManager.saveCachedAnchorServerId(decision.serverId)
+                                                NetworkProbeManager.registerVerifiedDecision(decision)
+                                                ApiClient.updateBaseUrl(context)
+                                                NetworkProbeManager.syncStatusFromPreferences(context)
+                                                SproutToastController.success("配置已保存（同服务器无缝切换）")
+                                                onBack()
+                                            } else {
+                                                val draftSummary = withContext(Dispatchers.IO) {
+                                                    NoteDraftStore.summarizeAllUnsyncedWork(context)
+                                                }
+                                                switchConfirmState = SwitchConfirmState(
+                                                    intraUrl = cleanIntra,
+                                                    extraUrl = cleanExtra,
+                                                    decision = decision,
+                                                    draftSummary = draftSummary
+                                                )
+                                            }
+                                        }
+                                        is DualEndpointProbeDecision.LegacyServerWithoutId,
+                                        is DualEndpointProbeDecision.Unreachable -> {
+                                            val preferred = (decision as? DualEndpointProbeDecision.LegacyServerWithoutId)?.preferredUrl
+                                                ?: cleanIntra.ifBlank { cleanExtra }
+                                            val draftSummary = withContext(Dispatchers.IO) {
+                                                NoteDraftStore.summarizeAllUnsyncedWork(context)
+                                            }
+                                            unknownFingerprintState = UnknownFingerprintState(
+                                                isUnreachable = decision is DualEndpointProbeDecision.Unreachable,
+                                                intraUrl = cleanIntra,
+                                                extraUrl = cleanExtra,
+                                                preferredUrl = preferred,
+                                                draftSummary = draftSummary
+                                            )
+                                        }
+                                    }
+                                } finally {
+                                    testing = false
+                                }
                             }
                         },
                         enabled = !testing && !isDiscovering,
@@ -221,5 +390,6 @@ fun ServerConfigScreen(
                 }
             }
         }
+        Spacer(modifier = Modifier.height(32.dp))
     }
 }

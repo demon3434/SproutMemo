@@ -7,11 +7,11 @@ db_url = settings.DATABASE_URL
 if db_url.startswith("postgresql://"):
     db_url = db_url.replace("postgresql://", "postgresql+psycopg2://", 1)
 
-# Create PostgreSQL database engine with connection pooling
+# Create PostgreSQL database engine with bounded pool sized safely under PG max_connections=20
 engine = create_engine(
     db_url,
-    pool_size=10,
-    max_overflow=20,
+    pool_size=5,
+    max_overflow=8,
     pool_pre_ping=True,
     echo=settings.DEBUG,
 )

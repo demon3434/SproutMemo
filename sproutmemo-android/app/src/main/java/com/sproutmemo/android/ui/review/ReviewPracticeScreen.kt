@@ -12,7 +12,7 @@ import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.sproutmemo.android.data.remote.model.NoteDto
-import com.sproutmemo.android.ui.components.ZoomableImageDialog
+import com.sproutmemo.android.ui.components.NoteImageLightboxDialog
 import com.sproutmemo.android.ui.components.VideoPlayerDialog
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -26,6 +26,7 @@ fun ReviewPracticeScreen(
 ) {
     val reviewState by viewModel.reviewState.collectAsState()
     val loading by viewModel.loading.collectAsState()
+    val attachmentRoles by viewModel.attachmentRoles.collectAsState()
 
     // Extract current practicing session details
     val session = remember(reviewState) {
@@ -114,9 +115,17 @@ fun ReviewPracticeScreen(
         }
     }
 
-    // Media preview dialog states
-    var activeImageUrl by remember { mutableStateOf<String?>(null) }
+    // Media preview dialog states (strictly role-scoped image lightbox)
+    var scopedLightboxUrls by remember { mutableStateOf<List<String>>(emptyList()) }
+    var scopedLightboxIds by remember { mutableStateOf<List<String>>(emptyList()) }
+    var scopedLightboxIndex by remember { mutableStateOf<Int?>(null) }
     var activeVideoUrl by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(currentIndex, currentNote?.id) {
+        scopedLightboxIndex = null
+        scopedLightboxUrls = emptyList()
+        scopedLightboxIds = emptyList()
+    }
 
     // Confirmation dialog states
     var showAbandonDialog by remember { mutableStateOf(false) }
@@ -191,18 +200,18 @@ fun ReviewPracticeScreen(
         )
     }
 
-    // Media Overlays
-    activeImageUrl?.let { url ->
-        val matchedAttId = currentNote?.attachments?.find { att ->
-            url.endsWith(att.storage_path)
-        }?.id
-        ZoomableImageDialog(
-            imageUrl = url,
-            noteId = currentNote?.id,
-            attachmentId = matchedAttId,
-            onNoteUpdated = { viewModel.loadSessionForPractice(sessionId) },
-            onDismiss = { activeImageUrl = null }
-        )
+    // Media Overlays (strictly partition-scoped image preview)
+    scopedLightboxIndex?.let { idx ->
+        if (scopedLightboxUrls.isNotEmpty()) {
+            NoteImageLightboxDialog(
+                imageUrls = scopedLightboxUrls,
+                initialIndex = idx,
+                noteId = currentNote?.id,
+                attachmentIds = scopedLightboxIds,
+                onNoteUpdated = { viewModel.loadSessionForPractice(sessionId) },
+                onDismiss = { scopedLightboxIndex = null }
+            )
+        }
     }
     activeVideoUrl?.let { url ->
         VideoPlayerDialog(videoUrl = url, onDismiss = { activeVideoUrl = null })
@@ -240,10 +249,17 @@ fun ReviewPracticeScreen(
         }
     }
 
+    val onOpenScopedImages = { urls: List<String>, ids: List<String>, idx: Int ->
+        scopedLightboxUrls = urls
+        scopedLightboxIds = ids
+        scopedLightboxIndex = idx
+    }
+
     if (isTabletLandscape) {
         ReviewPracticeTabletContent(
             session = session,
             currentIndex = currentIndex,
+            attachmentRoles = attachmentRoles,
             onSelectNote = { viewModel.setPracticeIndex(session, it) },
             selectedOutcome = selectedOutcome,
             onSelectOutcome = { selectedOutcome = it },
@@ -256,7 +272,7 @@ fun ReviewPracticeScreen(
             submitting = loading,
             onSubmit = onFormSubmit,
             timerText = formatTime(seconds),
-            onOpenImage = { activeImageUrl = it },
+            onOpenScopedImages = onOpenScopedImages,
             onOpenVideo = { activeVideoUrl = it },
             onBackClick = { showAbandonDialog = true }
         )
@@ -264,6 +280,7 @@ fun ReviewPracticeScreen(
         ReviewPracticePhoneContent(
             session = session,
             currentIndex = currentIndex,
+            attachmentRoles = attachmentRoles,
             onSelectNote = { viewModel.setPracticeIndex(session, it) },
             selectedOutcome = selectedOutcome,
             onSelectOutcome = { selectedOutcome = it },
@@ -276,7 +293,7 @@ fun ReviewPracticeScreen(
             submitting = loading,
             onSubmit = onFormSubmit,
             timerText = formatTime(seconds),
-            onOpenImage = { activeImageUrl = it },
+            onOpenScopedImages = onOpenScopedImages,
             onOpenVideo = { activeVideoUrl = it },
             onBackClick = { showAbandonDialog = true }
         )

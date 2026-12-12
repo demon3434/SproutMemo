@@ -4,31 +4,47 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.sproutmemo.android.data.local.DraftMediaStore
+import com.sproutmemo.android.data.local.NoteDraftSnapshot
+import com.sproutmemo.android.data.local.NoteDraftStore
 import com.sproutmemo.android.data.remote.ApiClient
 import com.sproutmemo.android.data.remote.model.*
 import com.sproutmemo.android.media.MediaCompressor
 import com.sproutmemo.android.ui.components.LocalMediaItem
+import com.sproutmemo.android.ui.components.RoleSwitchDecision
+import com.sproutmemo.android.ui.components.SproutToastController
+import com.sproutmemo.android.ui.components.evaluateRoleSwitch
+import com.sproutmemo.android.ui.components.sortByAttachmentRole
+import com.sproutmemo.android.ui.components.validateNoteElementsForSubmit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.UUID
 
 sealed class CreateNoteState {
     object Idle : CreateNoteState()
     object Submitting : CreateNoteState()
     object Success : CreateNoteState()
+    data class HandedOff(val isWaitingWifi: Boolean = false) : CreateNoteState()
+    data class Conflict(val message: String) : CreateNoteState()
     data class Error(val message: String) : CreateNoteState()
 }
 
 abstract class NoteFormViewModel(
     application: Application,
-    protected val autoSelectDefaults: Boolean = true
+    protected val autoSelectDefaults: Boolean = true,
+    autoLoadInInit: Boolean = true
 ) : AndroidViewModel(application) {
 
     abstract val submitState: StateFlow<CreateNoteState>
     abstract fun submitNote()
+    protected abstract fun resolveDraftScopeKey(): String?
 
     protected val apiService = ApiClient.getService(application)
     protected val compressor = MediaCompressor(application)
@@ -55,15 +71,33 @@ abstract class NoteFormViewModel(
     val masteryLevel = MutableStateFlow("CLUELESS")
     val inReviewPool = MutableStateFlow(true)
     val auxiliaryText = MutableStateFlow("")
+    val answerText = MutableStateFlow("")
+    val attachmentRoles = MutableStateFlow<List<AttachmentRoleDto>>(emptyList())
     val localMediaItems = MutableStateFlow<List<LocalMediaItem>>(emptyList())
     val selectedVideoResolution = MutableStateFlow("720p")
 
     val paperSuggestions = MutableStateFlow<List<QuestionBookDto>>(emptyList())
     val showSuggestions = MutableStateFlow(false)
 
+    val hasDraftContent = MutableStateFlow(false)
+    val restoredFromDraft = MutableStateFlow(false)
+    protected var isHydrating = false
+    protected var userModifiedForm = false
+    protected var draftPersistenceSuppressed = false
+
+    private val rotationCompressionJobs = mutableMapOf<String, Job>()
+    private var autoSaveObserveJob: Job? = null
+    private var draftDebounceJob: Job? = null
+
     init {
-        loadMetadata()
-        loadVideoQualitySetting()
+        if (autoLoadInInit) {
+            loadMetadata(preserveExistingSelections = false)
+        }
+        viewModelScope.launch {
+            tokenManager.videoQualityFlow.collect { quality ->
+                selectedVideoResolution.value = quality
+            }
+        }
         viewModelScope.launch {
             combine(units, sourceType, paperCategory) { _, _, _ -> }.collect {
                 updateFilteredUnits()
@@ -71,19 +105,116 @@ abstract class NoteFormViewModel(
         }
     }
 
-    private fun loadVideoQualitySetting() {
-        viewModelScope.launch {
-            tokenManager.videoQualityFlow.collect { quality ->
-                selectedVideoResolution.value = quality
+    fun getDraftMediaDir(): File? {
+        val scope = resolveDraftScopeKey() ?: return null
+        return DraftMediaStore.getMediaDir(getApplication(), scope)
+    }
+
+    protected fun startDraftAutoSave() {
+        if (autoSaveObserveJob != null) return
+        val observedFlows = listOf(
+            selectedStageId, selectedSemesterId, selectedSubjectId, sourceType,
+            selectedQuestionSourceId, paperCategory, sourcePaperName, selectedUnitCode,
+            pageNumber, difficultyStars, masteryLevel, inReviewPool,
+            auxiliaryText, answerText, localMediaItems
+        )
+        autoSaveObserveJob = viewModelScope.launch {
+            combine(observedFlows) { Unit }.drop(1).collect {
+                if (!isHydrating) scheduleDraftSave()
             }
         }
+    }
+
+    protected open fun resolveDeleteAttachmentIds(): List<String> = emptyList()
+    protected open fun resolveSyncBaseTime(): String = ""
+
+    protected open fun computeHasUserContent(): Boolean {
+        return userModifiedForm ||
+            restoredFromDraft.value ||
+            auxiliaryText.value.isNotBlank() ||
+            answerText.value.isNotBlank() ||
+            localMediaItems.value.isNotEmpty() ||
+            pageNumber.value.isNotBlank() ||
+            sourcePaperName.value.isNotBlank() ||
+            difficultyStars.value != 3 ||
+            masteryLevel.value != "CLUELESS" ||
+            !inReviewPool.value
+    }
+
+    fun markUserModified() {
+        userModifiedForm = true
+        scheduleDraftSave()
+    }
+
+    protected fun scheduleDraftSave() {
+        if (draftPersistenceSuppressed) return
+        draftDebounceJob?.cancel()
+        draftDebounceJob = viewModelScope.launch {
+            delay(300L)
+            persistDraftInternal()
+        }
+    }
+
+    fun flushDraftNow() {
+        if (draftPersistenceSuppressed) return
+        draftDebounceJob?.cancel()
+        persistDraftInternal()
+    }
+
+    protected fun persistDraftInternal() {
+        if (draftPersistenceSuppressed) return
+        val scopeKey = resolveDraftScopeKey() ?: return
+        val hasContent = computeHasUserContent()
+        hasDraftContent.value = hasContent
+        if (!hasContent) {
+            NoteDraftStore.deleteDraft(getApplication(), scopeKey)
+            return
+        }
+        val snapshot = buildDraftSnapshot(scopeKey, hasContent = true) ?: return
+        NoteDraftStore.saveDraft(getApplication(), snapshot)
+    }
+
+    protected fun buildDraftSnapshot(scopeKey: String, hasContent: Boolean): NoteDraftSnapshot? {
+        return exportDraftSnapshot(scopeKey, hasContent, resolveSyncBaseTime(), resolveDeleteAttachmentIds())
+    }
+
+    protected open fun applyDraftSnapshot(snapshot: NoteDraftSnapshot) {
+        isHydrating = true
+        try {
+            restoreFormFieldsFromSnapshot(snapshot, tokenManager.getActiveServerUrlSync())
+            userModifiedForm = true
+        } finally {
+            isHydrating = false
+        }
+    }
+
+    open fun clearDraft(suppressFutureSaves: Boolean = false) {
+        if (suppressFutureSaves) draftPersistenceSuppressed = true
+        draftDebounceJob?.cancel()
+        val scopeKey = resolveDraftScopeKey()
+        if (scopeKey != null) {
+            NoteDraftStore.deleteDraft(getApplication(), scopeKey)
+            DraftMediaStore.cleanupScope(getApplication(), scopeKey)
+        }
+        hasDraftContent.value = false
+        restoredFromDraft.value = false
+        userModifiedForm = false
+    }
+
+    protected fun pruneUnusedDraftMedia() {
+        val scopeKey = resolveDraftScopeKey() ?: return
+        val referenced = localMediaItems.value.flatMap { item ->
+            listOfNotNull(item.uri, item.originalUri, item.compressedUri)
+                .filter { it.scheme == "file" && !it.path.isNullOrBlank() }
+                .map { it.path!! }
+        }.toSet()
+        DraftMediaStore.pruneUnreferencedFiles(getApplication(), scopeKey, referenced)
     }
 
     fun updateMediaName(index: Int, name: String) {
         val current = localMediaItems.value.toMutableList()
         if (index in current.indices) {
-            val old = current[index]
-            current[index] = old.copy(name = name)
+            current[index] = current[index].copy(name = name)
             localMediaItems.value = current
         }
     }
@@ -111,257 +242,136 @@ abstract class NoteFormViewModel(
         }
     }
 
-    protected open fun loadMetadata() {
-        viewModelScope.launch {
-            try {
-                val stageRes = apiService.getStages()
-                if (stageRes.isSuccessful && stageRes.body()?.code == 200) {
-                    val list = stageRes.body()?.data?.items ?: emptyList()
-                    stages.value = list
-                    if (autoSelectDefaults && list.isNotEmpty()) selectedStageId.value = list[0].id
-                }
-
-                val semRes = apiService.getSemesters()
-                if (semRes.isSuccessful && semRes.body()?.code == 200) {
-                    val list = semRes.body()?.data?.items ?: emptyList()
-                    semesters.value = list
-                }
-
-                val unitRes = apiService.getUnits()
-                if (unitRes.isSuccessful && unitRes.body()?.code == 200) {
-                    val list = unitRes.body()?.data?.items ?: emptyList()
-                    units.value = list
-                    if (autoSelectDefaults && list.isNotEmpty()) selectedUnitCode.value = list[0].id
-                }
-
-                val catsRes = apiService.getPaperCategories()
-                if (catsRes.isSuccessful && catsRes.body()?.code == 200) {
-                    val list = catsRes.body()?.data?.items ?: emptyList()
-                    paperCategories.value = list
-                    if (autoSelectDefaults && list.isNotEmpty()) paperCategory.value = list[0].code
-                }
-
-                if (!autoSelectDefaults) return@launch
-
-                val userRes = apiService.getCurrentUser()
-                var studentProfile: StudentProfileDto? = null
-                if (userRes.isSuccessful && userRes.body()?.code == 200) {
-                    val user = userRes.body()?.data
-                    if (user != null) {
-                        if (user.role == "STUDENT") {
-                            studentProfile = user.student_profile ?: StudentProfileDto(
-                                enrollment_year = user.enrollment_year ?: 2024,
-                                semester_offset = user.semester_offset ?: 0
-                            )
-                        } else if (user.role == "PARENT" && !user.bound_students.isNullOrEmpty()) {
-                            val firstChild = user.bound_students[0]
-                            studentProfile = firstChild.student_profile ?: StudentProfileDto(
-                                enrollment_year = firstChild.enrollment_year ?: 2024,
-                                semester_offset = firstChild.semester_offset ?: 0
-                            )
-                        }
-                    }
-                }
-
-                if (studentProfile != null && semesters.value.isNotEmpty()) {
-                    val targetSemName = calculateCurrentSemester(
-                        studentProfile.enrollment_year,
-                        studentProfile.semester_offset
-                    )
-                    val matchedSem = semesters.value.find { it.name == targetSemName }
-                    if (matchedSem != null) {
-                        selectedStageId.value = matchedSem.stage_id
-                        selectedSemesterId.value = matchedSem.id
-                        onSemesterChanged(matchedSem.id)
-                    } else {
-                        val fallbackSem = semesters.value[0]
-                        selectedStageId.value = fallbackSem.stage_id
-                        selectedSemesterId.value = fallbackSem.id
-                        onSemesterChanged(fallbackSem.id)
-                    }
-                } else if (semesters.value.isNotEmpty()) {
-                    val fallbackSem = semesters.value[0]
-                    selectedStageId.value = fallbackSem.stage_id
-                    selectedSemesterId.value = fallbackSem.id
-                    onSemesterChanged(fallbackSem.id)
-                }
-            } catch (e: Exception) {
-                e.printStackTrace()
-            }
-        }
+    protected fun loadMetadata(preserveExistingSelections: Boolean = false) {
+        viewModelScope.launch { loadMetadataSuspend(preserveExistingSelections) }
     }
 
-    private fun calculateCurrentSemester(enrollmentYear: Int, semesterOffset: Int = 0): String {
-        val now = java.util.Calendar.getInstance()
-        val currentYear = now.get(java.util.Calendar.YEAR)
-        val currentMonth = now.get(java.util.Calendar.MONTH) + 1
-
-        var isFirstTerm = false
-        var calculationYear = currentYear
-
-        if (currentMonth >= 9) {
-            isFirstTerm = true
-        } else if (currentMonth == 1) {
-            isFirstTerm = true
-            calculationYear = currentYear - 1
-        } else {
-            isFirstTerm = false
-            calculationYear = currentYear - 1
-        }
-
-        var termSequence = (calculationYear - enrollmentYear) * 2 + (if (isFirstTerm) 1 else 2)
-        termSequence += semesterOffset
-
-        if (termSequence < 1) termSequence = 1
-        if (termSequence > 24) termSequence = 24
-
-        val grades = mapOf(
-            1 to "小一",
-            2 to "小二",
-            3 to "小三",
-            4 to "小四",
-            5 to "小五",
-            6 to "小六",
-            7 to "初一",
-            8 to "初二",
-            9 to "初三",
-            10 to "高一",
-            11 to "高二",
-            12 to "高三"
-        )
-
-        val gradeIndex = (termSequence - 1) / 2 + 1
-        val isUpper = termSequence % 2 == 1
-
-        val gradeName = grades[gradeIndex] ?: "第${gradeIndex}学级"
-        val termName = if (isUpper) "上" else "下"
-
-        return "$gradeName$termName"
+    protected suspend fun loadMetadataSuspend(preserveExistingSelections: Boolean = false) {
+        loadFormMetadata(apiService, autoSelectDefaults, preserveExistingSelections)
     }
 
     fun onStageChanged(stageId: String) {
+        userModifiedForm = true
         selectedStageId.value = stageId
         val filteredSems = semesters.value.filter { it.stage_id == stageId }
         if (filteredSems.isNotEmpty()) {
             selectedSemesterId.value = filteredSems[0].id
             onSemesterChanged(filteredSems[0].id)
         } else {
-            selectedSemesterId.value = ""
-            subjects.value = emptyList()
-            selectedSubjectId.value = ""
-            books.value = emptyList()
-            selectedQuestionSourceId.value = ""
+            selectedSemesterId.value = ""; subjects.value = emptyList(); selectedSubjectId.value = ""
+            books.value = emptyList(); selectedQuestionSourceId.value = ""
         }
     }
 
     fun onSemesterChanged(semesterId: String) {
+        userModifiedForm = true
         selectedSemesterId.value = semesterId
         if (semesterId.isBlank()) {
-            subjects.value = emptyList()
-            selectedSubjectId.value = ""
-            books.value = emptyList()
-            selectedQuestionSourceId.value = ""
+            subjects.value = emptyList(); selectedSubjectId.value = ""
+            books.value = emptyList(); selectedQuestionSourceId.value = ""
             return
         }
-        viewModelScope.launch {
-            try {
-                val subRes = apiService.getSemesterSubjects(semesterId = semesterId)
-                if (subRes.isSuccessful && subRes.body()?.code == 200) {
-                    val list = subRes.body()?.data?.items ?: emptyList()
-                    subjects.value = list
-                    if (list.isNotEmpty()) {
-                        selectedSubjectId.value = list[0].subject_id
-                        onSubjectChanged(list[0].subject_id)
-                    } else {
-                        selectedSubjectId.value = ""
-                        books.value = emptyList()
-                        selectedQuestionSourceId.value = ""
-                    }
-                }
-            } catch (e: Exception) {
-                e.printStackTrace()
-            }
-        }
+        viewModelScope.launch { fetchSubjectsAndBooks(apiService, semesterId, preserveSelection = false) }
     }
 
     fun onSubjectChanged(subjectId: String) {
+        userModifiedForm = true
         selectedSubjectId.value = subjectId
-        if (subjectId.isBlank()) {
-            books.value = emptyList()
-            selectedQuestionSourceId.value = ""
-            return
+        if (subjectId.isBlank()) { books.value = emptyList(); selectedQuestionSourceId.value = ""; return }
+        viewModelScope.launch { fetchBooksForSubject(apiService, selectedSemesterId.value, subjectId, preserveSelection = false) }
+    }
+
+    protected suspend fun fetchBooksForSubject(semesterId: String, subjectId: String, preserveSelection: Boolean) {
+        fetchBooksForSubject(apiService, semesterId, subjectId, preserveSelection)
+    }
+
+    internal fun normalizeLocalMediaOrder() {
+        val roles = attachmentRoles.value
+        if (roles.isEmpty() || localMediaItems.value.size <= 1) return
+        localMediaItems.value = sortByAttachmentRole(localMediaItems.value, roles) { it.roleId }
+    }
+
+    fun validateNoteElementsError(): String? = validateNoteElementsForSubmit(
+        auxiliaryText.value, answerText.value, localMediaItems.value.map { it.roleId }, attachmentRoles.value
+    )
+
+    fun defaultAttachmentRoleId(): Int? =
+        attachmentRoles.value.let { list -> (list.firstOrNull { it.is_default } ?: list.firstOrNull())?.id }
+
+    fun cycleMediaRole(index: Int) {
+        val current = localMediaItems.value.toMutableList()
+        val roles = attachmentRoles.value
+        if (index !in current.indices || roles.isEmpty()) return
+        when (val decision = evaluateRoleSwitch(
+            targetIndex = index,
+            auxiliaryText = auxiliaryText.value,
+            answerText = answerText.value,
+            attachmentRoleIds = current.map { it.roleId },
+            roles = roles
+        )) {
+            is RoleSwitchDecision.Blocked -> SproutToastController.warning(decision.message)
+            is RoleSwitchDecision.Allowed -> {
+                current[index] = current[index].copy(roleId = decision.nextRole.id)
+                localMediaItems.value = current
+                normalizeLocalMediaOrder()
+                scheduleDraftSave()
+            }
+            null -> Unit
         }
-        viewModelScope.launch {
+    }
+
+    fun addMediaItem(uri: Uri, type: String) {
+        val current = localMediaItems.value.toMutableList()
+        if (current.any { it.uri == uri || it.originalUri == uri }) return
+        val limit = when (type) { "image" -> 9; "audio" -> 6; "video" -> 3; else -> 9 }
+        if (current.count { it.type == type } >= limit) return
+
+        val key = UUID.randomUUID().toString()
+        val newItem = LocalMediaItem(
+            uri = uri, type = type, roleId = defaultAttachmentRoleId(),
+            localKey = key, originalUri = uri
+        )
+        current.add(newItem)
+        localMediaItems.value = current
+        normalizeLocalMediaOrder()
+        scheduleDraftSave()
+
+        viewModelScope.launch(Dispatchers.IO) {
             try {
-                val bookRes = apiService.getQuestionBooks(semesterId = selectedSemesterId.value, subjectId = subjectId)
-                if (bookRes.isSuccessful && bookRes.body()?.code == 200) {
-                    val list = bookRes.body()?.data?.items ?: emptyList()
-                    books.value = list
-                    if (list.isNotEmpty()) {
-                        selectedQuestionSourceId.value = list[0].id
-                    } else {
-                        selectedQuestionSourceId.value = ""
-                    }
+                val result = persistAndCompressAddedMedia(
+                    context = getApplication(),
+                    compressor = compressor,
+                    scopeKey = resolveDraftScopeKey(),
+                    sourceUri = uri,
+                    type = type,
+                    videoResolution = selectedVideoResolution.value
+                )
+                updateItemByKey(key) { old ->
+                    old.copy(
+                        uri = result.persistedUri,
+                        originalUri = result.persistedUri,
+                        size = result.persistedFile?.length() ?: old.size,
+                        compressedUri = result.compressedFile?.takeIf { it.exists() }?.let { Uri.fromFile(it) } ?: old.compressedUri
+                    )
                 }
+                persistDraftInternal()
             } catch (e: Exception) {
                 e.printStackTrace()
             }
         }
     }
 
-    private val rotationCompressionJobs = mutableMapOf< Uri, kotlinx.coroutines.Job >()
-
-    fun addMediaItem(uri: Uri, type: String) {
+    protected fun updateItemByKey(localKey: String, transform: (LocalMediaItem) -> LocalMediaItem) {
         val current = localMediaItems.value.toMutableList()
-        if (current.any { it.uri == uri }) {
-            return
-        }
-        if (current.size < 9) {
-            val newItem = LocalMediaItem(uri = uri, type = type)
-            current.add(newItem)
-            localMediaItems.value = current
-
-            viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                try {
-                    val compressedFile: File? = when (type) {
-                        "image" -> compressor.compressImage(uri, 0f)
-                        "video" -> compressor.compressVideo(uri, selectedVideoResolution.value)
-                        "audio" -> {
-                            val cacheDir = getApplication<Application>().cacheDir
-                            val tempFile = File(cacheDir, "AUD_${System.currentTimeMillis()}.m4a")
-                            getApplication<Application>().contentResolver.openInputStream(uri)?.use { input ->
-                                tempFile.outputStream().use { output -> input.copyTo(output) }
-                            }
-                            if (tempFile.exists() && tempFile.length() > 0) tempFile else null
-                        }
-                        else -> null
-                    }
-                    if (compressedFile != null && compressedFile.exists()) {
-                        updateCompressedUriByTarget(uri, Uri.fromFile(compressedFile))
-                    }
-                } catch (e: Exception) {
-                    e.printStackTrace()
-                }
-            }
-        }
-    }
-
-    private fun updateCompressedUriByTarget(targetUri: Uri, compressedUri: Uri) {
-        val current = localMediaItems.value.toMutableList()
-        val index = current.indexOfFirst { it.uri == targetUri }
+        val index = current.indexOfFirst { it.localKey == localKey }
         if (index != -1) {
-            val old = current[index]
-            current[index] = old.copy(compressedUri = compressedUri)
+            current[index] = transform(current[index])
             localMediaItems.value = current
         }
     }
 
     fun rotateMediaBy90(index: Int) {
-        val current = localMediaItems.value
-        if (index in current.indices) {
-            val newDegrees = (current[index].rotation + 90f) % 360f
-            updateMediaRotation(index, newDegrees)
-        }
+        localMediaItems.value.getOrNull(index)?.let { updateMediaRotation(index, (it.rotation + 90f) % 360f) }
     }
 
     fun updateMediaRotation(index: Int, degrees: Float) {
@@ -371,15 +381,77 @@ abstract class NoteFormViewModel(
             val normalizedDegrees = ((degrees % 360f) + 360f) % 360f
             current[index] = old.copy(rotation = normalizedDegrees)
             localMediaItems.value = current
+            scheduleDraftSave()
 
             if (old.type == "image" && old.id == null) {
-                rotationCompressionJobs[old.uri]?.cancel()
-                rotationCompressionJobs[old.uri] = viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                    val compressedFile = compressor.compressImage(old.uri, normalizedDegrees)
+                rotationCompressionJobs[old.localKey]?.cancel()
+                rotationCompressionJobs[old.localKey] = viewModelScope.launch(Dispatchers.IO) {
+                    val compressedFile = compressor.compressImage(old.uri, normalizedDegrees, getDraftMediaDir())
                     if (compressedFile != null && compressedFile.exists()) {
-                        updateCompressedUriByTarget(old.uri, Uri.fromFile(compressedFile))
+                        updateItemByKey(old.localKey) { it.copy(compressedUri = Uri.fromFile(compressedFile)) }
+                        persistDraftInternal()
                     }
                 }
+            }
+        }
+    }
+
+    fun applyEditedImage(index: Int, editedFileUri: Uri?, isResetToOriginal: Boolean) {
+        val current = localMediaItems.value.toMutableList()
+        if (index !in current.indices) return
+        val old = current[index]
+        val updated = applyImageEditToItem(old, editedFileUri, isResetToOriginal)
+        current[index] = updated
+        localMediaItems.value = current
+        pruneUnusedDraftMedia()
+        if (isResetToOriginal && old.id == null && old.type == "image") {
+            viewModelScope.launch(Dispatchers.IO) {
+                compressor.compressImage(updated.uri, 0f, getDraftMediaDir())?.takeIf { it.exists() }?.let { comp ->
+                    updateItemByKey(old.localKey) { it.copy(compressedUri = Uri.fromFile(comp)) }
+                    persistDraftInternal()
+                }
+            }
+            scheduleDraftSave()
+        } else {
+            persistDraftInternal()
+        }
+    }
+
+    fun addCapturedEditedImage(capturedUri: Uri, editedFileUri: Uri?) {
+        val current = localMediaItems.value.toMutableList()
+        if (current.count { it.type == "image" } >= 9) return
+        val key = UUID.randomUUID().toString()
+        val item = LocalMediaItem(
+            uri = editedFileUri ?: capturedUri,
+            type = "image",
+            rotation = 0f,
+            compressedUri = editedFileUri,
+            size = editedFileUri?.path?.let { File(it).length() } ?: 0L,
+            roleId = defaultAttachmentRoleId(),
+            localKey = key,
+            originalUri = capturedUri
+        )
+        current.add(item)
+        localMediaItems.value = current
+        normalizeLocalMediaOrder()
+        scheduleDraftSave()
+
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val res = persistCapturedImageToDraft(
+                    getApplication(), compressor, resolveDraftScopeKey(), getDraftMediaDir(), capturedUri, editedFileUri
+                )
+                updateItemByKey(key) { old ->
+                    old.copy(
+                        uri = res.finalUri,
+                        originalUri = res.originalUri,
+                        compressedUri = res.compressedUri ?: old.compressedUri,
+                        size = if (res.sizeBytes > 0L) res.sizeBytes else old.size
+                    )
+                }
+                persistDraftInternal()
+            } catch (e: Exception) {
+                e.printStackTrace()
             }
         }
     }
@@ -389,21 +461,20 @@ abstract class NoteFormViewModel(
         if (index in current.indices) {
             current.removeAt(index)
             localMediaItems.value = current
+            pruneUnusedDraftMedia()
+            scheduleDraftSave()
         }
     }
 
     fun moveMediaItemWithinType(type: String, itemIndexInGroup: Int, direction: Int) {
-        val current = localMediaItems.value.toMutableList()
-        val absoluteIndices = current.indices.filter { current[it].type == type }
-        val targetGroupIndex = itemIndexInGroup + direction
-        if (itemIndexInGroup in absoluteIndices.indices && targetGroupIndex in absoluteIndices.indices) {
-            val absIdx1 = absoluteIndices[itemIndexInGroup]
-            val absIdx2 = absoluteIndices[targetGroupIndex]
-            val temp = current[absIdx1]
-            current[absIdx1] = current[absIdx2]
-            current[absIdx2] = temp
-            localMediaItems.value = current
-        }
+        reorderMediaItemWithinType(type, itemIndexInGroup, itemIndexInGroup + direction)
+    }
+
+    fun reorderMediaItemWithinType(type: String, fromGroupIndex: Int, toGroupIndex: Int) {
+        val updated = reorderItemsWithinType(localMediaItems.value, type, fromGroupIndex, toGroupIndex) ?: return
+        localMediaItems.value = updated
+        normalizeLocalMediaOrder()
+        scheduleDraftSave()
     }
 
     private fun updateFilteredUnits() {
@@ -412,26 +483,9 @@ abstract class NoteFormViewModel(
             filteredUnits.value = emptyList()
             return
         }
-        val type = sourceType.value
-        val cat = paperCategory.value
-
-        val filtered = if (type == "BOOK") {
-            allUnits
-        } else {
-            when (cat) {
-                "DAILY_HW" -> allUnits
-                "UNIT_TEST" -> allUnits.filter {
-                    val idNum = it.id.toIntOrNull()
-                    idNum != null && (idNum <= 12 || idNum == 999)
-                }
-                "MIDTERM" -> allUnits.filter { it.id == "101" }
-                "FINAL" -> allUnits.filter { it.id == "102" }
-                "OTHER" -> allUnits.filter { it.id == "999" }
-                else -> allUnits
-            }
-        }
+        val filtered = filterUnitsForSource(allUnits, sourceType.value, paperCategory.value)
         filteredUnits.value = filtered
-
+        if (isHydrating) return
         if (filtered.isNotEmpty()) {
             if (!filtered.any { it.id == selectedUnitCode.value }) {
                 selectedUnitCode.value = filtered[0].id

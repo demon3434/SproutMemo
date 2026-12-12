@@ -36,24 +36,24 @@
       {{ note.auxiliary_text || '(暂无文字描述)' }}
     </p>
 
-    <!-- 缩略图栏 -->
-    <div class="thumbnail-bar" v-if="imageAttachments.length > 0">
+    <!-- 缩略图栏（仅展示非剧透封面图，防止答案泄漏） -->
+    <div class="thumbnail-bar" v-if="coverImages.length > 0">
       <div
-        v-for="attach in imageAttachments.slice(0, 4)"
+        v-for="attach in coverImages.slice(0, 4)"
         :key="attach.id"
         class="thumb-wrapper"
       >
-        <img :src="getAbsoluteUrl(attach.storage_path)" alt="thumb" />
+        <img :src="getAbsoluteUrl(attach.thumbnail_path || attach.storage_path)" alt="thumb" loading="lazy" />
       </div>
-      <span class="more-badge" v-if="imageAttachments.length > 4">+{{ imageAttachments.length - 4 }}</span>
+      <span class="more-badge" v-if="coverImages.length > 4">+{{ coverImages.length - 4 }}</span>
     </div>
 
     <!-- 卡片底部时间与删除 -->
     <div class="card-footer">
       <span class="date">{{ formatDate(note.created_at) }}</span>
       <div class="card-media-counts" v-if="note.attachments && note.attachments.length > 0">
-        <span v-if="imageAttachments.length > 0" class="media-count-item" title="图片">
-          <AppIcon name="image" :size="13" /> {{ imageAttachments.length }}
+        <span v-if="allImages.length > 0" class="media-count-item" title="图片">
+          <AppIcon name="image" :size="13" /> {{ allImages.length }}
         </span>
         <span v-if="audioCount > 0" class="media-count-item" title="音频">
           <AppIcon name="music" :size="13" /> {{ audioCount }}
@@ -80,8 +80,11 @@ const props = defineProps({
 
 defineEmits(['open', 'delete']);
 
-const imageAttachments = computed(() =>
+const allImages = computed(() =>
   (props.note.attachments || []).filter(a => a.file_type === 'IMAGE')
+);
+const coverImages = computed(() =>
+  allImages.value.filter(a => a.role?.is_spoiler !== true)
 );
 const audioCount = computed(() =>
   (props.note.attachments || []).filter(a => a.file_type === 'AUDIO').length

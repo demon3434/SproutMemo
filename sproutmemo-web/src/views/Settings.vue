@@ -41,13 +41,29 @@
 </template>
 
 <script setup>
-import { ref, computed } from 'vue';
+import { ref, computed, onMounted, onUnmounted } from 'vue';
 import { themeList, defaultTheme, applyTheme } from '../utils/theme.js';
+import { api } from '../services/api.js';
 import AppIcon from '../components/AppIcon.vue';
 
-const savedId = Number(localStorage.getItem('theme-id'));
-const validTheme = themeList.find(t => t.id === savedId) || defaultTheme;
-const activeThemeId = ref(validTheme.id);
+function resolveThemeId() {
+  const savedId = Number(localStorage.getItem('theme-id'));
+  return (themeList.find(t => t.id === savedId) || defaultTheme).id;
+}
+
+const activeThemeId = ref(resolveThemeId());
+
+function syncThemeFromStorage() {
+  activeThemeId.value = resolveThemeId();
+}
+
+onMounted(() => {
+  window.addEventListener('theme-updated', syncThemeFromStorage);
+});
+
+onUnmounted(() => {
+  window.removeEventListener('theme-updated', syncThemeFromStorage);
+});
 
 const themeGroups = computed(() => {
   const order = ['朴实纸张', '温暖治愈', '马卡龙', '多巴胺活力'];
@@ -64,6 +80,7 @@ function selectTheme(id) {
   localStorage.setItem('theme-id', String(id));
   applyTheme(id);
   window.dispatchEvent(new Event('theme-updated'));
+  api.put('/auth/profile', { theme_id: id }).catch(() => {});
 }
 </script>
 

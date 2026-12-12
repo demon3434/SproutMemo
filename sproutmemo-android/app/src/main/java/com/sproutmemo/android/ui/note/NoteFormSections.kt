@@ -12,6 +12,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.sproutmemo.android.ui.components.GlassMediaButton
 import com.sproutmemo.android.ui.components.MasteryStampRow
 import com.sproutmemo.android.ui.components.StarRatingStickerBar
 import com.sproutmemo.android.ui.components.StationeryCard
@@ -218,6 +219,92 @@ fun NoteAttributesAndSubmitSection(
                     )
                 }
             }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun AddMediaSourceBottomSheet(
+    mediaType: String,
+    onDismiss: () -> Unit,
+    onPickImage: () -> Unit,
+    onCaptureImage: () -> Unit,
+    onPickVideo: () -> Unit,
+    onCaptureVideo: () -> Unit,
+    onPickAudio: () -> Unit,
+    onToggleRecording: () -> Unit
+) {
+    val colors = LocalAppColors.current
+    val (title, primaryAction, secondaryAction) = when (mediaType) {
+        "image" -> Triple(
+            "添加图片附件",
+            Triple("image", "从相册选择", onPickImage),
+            Triple("camera", "实时拍照", onCaptureImage)
+        )
+        "video" -> Triple(
+            "添加视频附件",
+            Triple("video", "选择视频文件", onPickVideo),
+            Triple("video", "实时录像", onCaptureVideo)
+        )
+        else -> Triple(
+            "添加音频附件",
+            Triple("folder", "导入音频", onPickAudio),
+            Triple("volume", "实时录音", onToggleRecording)
+        )
+    }
+    val accent = if (mediaType == "audio") colors.neonGreen else colors.neonBlue
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = colors.cardBg,
+        contentColor = colors.textPrimary
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = title,
+                fontSize = SproutTextScale.CardTitle,
+                fontWeight = FontWeight.Bold,
+                color = colors.textPrimary
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                GlassMediaButton(
+                    icon = primaryAction.first,
+                    text = primaryAction.second,
+                    glowColor = accent,
+                    textColor = colors.textPrimary,
+                    secondaryColor = colors.textSecondary,
+                    isLight = false,
+                    modifier = Modifier.weight(1f).height(52.dp),
+                    onClick = {
+                        onDismiss()
+                        primaryAction.third()
+                    }
+                )
+                GlassMediaButton(
+                    icon = secondaryAction.first,
+                    text = secondaryAction.second,
+                    glowColor = accent,
+                    textColor = Color.White,
+                    secondaryColor = colors.textSecondary,
+                    isLight = true,
+                    modifier = Modifier.weight(1f).height(52.dp),
+                    onClick = {
+                        onDismiss()
+                        secondaryAction.third()
+                    }
+                )
+            }
+            Spacer(modifier = Modifier.height(12.dp))
         }
     }
 }

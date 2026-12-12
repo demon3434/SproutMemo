@@ -31,6 +31,8 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import com.sproutmemo.android.data.remote.model.AttachmentDto
+import com.sproutmemo.android.data.remote.model.AttachmentRoleDto
+import com.sproutmemo.android.ui.components.AttachmentRoleBadge
 import com.sproutmemo.android.ui.components.NoteAttachmentRotator
 import com.sproutmemo.android.ui.components.StationeryIcon
 import com.sproutmemo.android.ui.theme.LocalAppColors
@@ -52,7 +54,7 @@ internal fun formatSeconds(sec: Int): String {
 }
 
 @Composable
-fun AudioPlayerWidget(url: String, title: String?, fileSize: Long) {
+fun AudioPlayerWidget(url: String, title: String?, fileSize: Long, role: AttachmentRoleDto? = null) {
     val colors = LocalAppColors.current
     var mediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
     var isPlaying by remember { mutableStateOf(false) }
@@ -80,13 +82,21 @@ fun AudioPlayerWidget(url: String, title: String?, fileSize: Long) {
                 StationeryIcon(name = "music", size = 20.dp, tint = colors.neonBlue)
                 Spacer(Modifier.width(8.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(
-                        title?.takeIf { it.isNotBlank() } ?: "音频附件",
-                        fontSize = 14.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.textPrimary,
-                        maxLines = 1
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (role != null) {
+                            AttachmentRoleBadge(role = role, compact = true)
+                        }
+                        Text(
+                            title?.takeIf { it.isNotBlank() } ?: "音频附件",
+                            fontSize = 14.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.textPrimary,
+                            maxLines = 1
+                        )
+                    }
                     Text(formatFileSize(fileSize), fontSize = 12.5.sp, color = colors.textSecondary)
                 }
                 IconButton(onClick = {
@@ -129,7 +139,7 @@ fun AudioPlayerWidget(url: String, title: String?, fileSize: Long) {
 }
 
 @Composable
-private fun rememberVideoThumbnail(url: String, context: android.content.Context): ImageBitmap? {
+internal fun rememberVideoThumbnail(url: String, context: android.content.Context): ImageBitmap? {
     val uri = remember(url) { Uri.parse(url) }
     var bitmap by remember(uri) { mutableStateOf<ImageBitmap?>(null) }
     LaunchedEffect(uri) {
@@ -162,7 +172,7 @@ private fun rememberVideoThumbnail(url: String, context: android.content.Context
 }
 
 @Composable
-fun VideoPlayerWidget(url: String, title: String?, fileSize: Long) {
+fun VideoPlayerWidget(url: String, title: String?, fileSize: Long, role: AttachmentRoleDto? = null) {
     val colors = LocalAppColors.current
     val context = LocalContext.current
     var showVideoDialog by remember { mutableStateOf(false) }
@@ -201,13 +211,21 @@ fun VideoPlayerWidget(url: String, title: String?, fileSize: Long) {
             }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(
-                    title?.takeIf { it.isNotBlank() } ?: "视频附件",
-                    fontSize = 14.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.textPrimary,
-                    maxLines = 2
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (role != null) {
+                        AttachmentRoleBadge(role = role, compact = true)
+                    }
+                    Text(
+                        title?.takeIf { it.isNotBlank() } ?: "视频附件",
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.textPrimary,
+                        maxLines = 2
+                    )
+                }
                 Spacer(Modifier.height(2.dp))
                 Text(formatFileSize(fileSize), fontSize = 12.5.sp, color = colors.textSecondary)
             }
@@ -407,13 +425,21 @@ fun ImageAttachmentsSection(
             }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(
-                    attach.title?.takeIf { it.isNotBlank() } ?: attach.original_name ?: "图片附件",
-                    fontSize = 14.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.textPrimary,
-                    maxLines = 2
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (attach.role != null) {
+                        AttachmentRoleBadge(role = attach.role, compact = true)
+                    }
+                    Text(
+                        attach.title?.takeIf { it.isNotBlank() } ?: attach.original_name ?: "图片附件",
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.textPrimary,
+                        maxLines = 2
+                    )
+                }
                 Spacer(Modifier.height(2.dp))
                 Text(formatFileSize(attach.file_size), fontSize = 12.5.sp, color = colors.textSecondary)
             }

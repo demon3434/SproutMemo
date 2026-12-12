@@ -19,6 +19,9 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.sproutmemo.android.ui.components.LoginSessionConflictDialog
+import com.sproutmemo.android.ui.components.ServerEndpointsMismatchDialog
+import com.sproutmemo.android.ui.components.SproutOutlinedTextField
 import com.sproutmemo.android.ui.components.StationeryCard
 import com.sproutmemo.android.ui.components.StationeryIcon
 import com.sproutmemo.android.ui.components.StationeryPrimaryButton
@@ -35,13 +38,16 @@ fun LoginScreen(
     val isTablet = remember(configuration) { configuration.screenWidthDp >= 600 }
     val colors = LocalAppColors.current
 
-    var username by remember { mutableStateOf("") }
+    var username by remember { mutableStateOf(viewModel.getPreFillUsername()) }
     var password by remember { mutableStateOf("") }
 
     val savedIntranetUrl by viewModel.intranetUrl.collectAsState()
     val savedExtranetUrl by viewModel.extranetUrl.collectAsState()
     val activeServerUrl by viewModel.activeServerUrl.collectAsState()
+    val cachedAnchorUsername by viewModel.cachedAnchorUsername.collectAsState()
     val isDiscovering by viewModel.isDiscovering.collectAsState()
+    val pendingLoginConflict by viewModel.pendingLoginConflict.collectAsState()
+    val pendingEndpointMismatch by viewModel.pendingEndpointMismatch.collectAsState()
 
     var intranetInput by remember(savedIntranetUrl) { mutableStateOf(savedIntranetUrl) }
     var extranetInput by remember(savedExtranetUrl) { mutableStateOf(savedExtranetUrl) }
@@ -51,12 +57,40 @@ fun LoginScreen(
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var infoMessage by remember { mutableStateOf<String?>(null) }
 
+    LaunchedEffect(cachedAnchorUsername) {
+        val anchor = cachedAnchorUsername
+        if (!anchor.isNullOrBlank() && username.isBlank()) {
+            username = anchor
+        }
+    }
+
     LaunchedEffect(authState) {
         when (val state = authState) {
             is AuthState.Success -> onLoginSuccess(state.role)
             is AuthState.Error -> errorMessage = state.message
             else -> {}
         }
+    }
+
+    pendingLoginConflict?.let { conflict ->
+        LoginSessionConflictDialog(
+            previousUsername = conflict.decision.previousUsername,
+            isServerChanged = conflict.decision.isServerChanged,
+            isUserChanged = conflict.decision.isUserChanged,
+            draftSummary = conflict.draftSummary,
+            onConfirmResetAndLogin = { viewModel.confirmPendingConflictLogin() },
+            onDismiss = { viewModel.dismissPendingConflict() }
+        )
+    }
+
+    pendingEndpointMismatch?.let { mismatch ->
+        ServerEndpointsMismatchDialog(
+            intranetUrl = mismatch.intranetResult.url,
+            intranetServerId = mismatch.intranetResult.normalizedServerId,
+            extranetUrl = mismatch.extranetResult.url,
+            extranetServerId = mismatch.extranetResult.normalizedServerId,
+            onDismiss = { viewModel.dismissEndpointMismatch() }
+        )
     }
 
     Box(
@@ -112,10 +146,32 @@ fun LoginScreen(
                         text = "错题复习与学习管理系统",
                         fontSize = 13.sp,
                         color = colors.textSecondary,
-                        modifier = Modifier.padding(top = 4.dp, bottom = 20.dp)
+                        modifier = Modifier.padding(top = 4.dp, bottom = 16.dp)
                     )
 
-                    OutlinedTextField(
+                    val anchorHint = cachedAnchorUsername
+                    if (!anchorHint.isNullOrBlank()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 14.dp)
+                                .background(colors.neonGreen.copy(alpha = 0.12f), RoundedCornerShape(10.dp))
+                                .border(1.dp, colors.neonGreen.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            StationeryIcon(name = "lock", size = 15.dp, tint = colors.neonGreen)
+                            Text(
+                                text = "已保留账号 $anchorHint 的未提交草稿，重新登录同一账号即可继续编辑",
+                                fontSize = 12.sp,
+                                color = colors.textPrimary,
+                                lineHeight = 16.sp
+                            )
+                        }
+                    }
+
+                    SproutOutlinedTextField(
                         value = username,
                         onValueChange = { username = it },
                         label = { Text("用户名 / 账号") },
@@ -127,7 +183,7 @@ fun LoginScreen(
 
                     Spacer(modifier = Modifier.height(14.dp))
 
-                    OutlinedTextField(
+                    SproutOutlinedTextField(
                         value = password,
                         onValueChange = { password = it },
                         label = { Text("密码") },
@@ -176,7 +232,7 @@ fun LoginScreen(
                                 .border(1.dp, colors.rule, RoundedCornerShape(12.dp))
                                 .padding(12.dp)
                         ) {
-                            OutlinedTextField(
+                            SproutOutlinedTextField(
                                 value = intranetInput,
                                 onValueChange = { intranetInput = it },
                                 label = { Text("内网 URL (LAN)") },
@@ -188,7 +244,7 @@ fun LoginScreen(
 
                             Spacer(modifier = Modifier.height(8.dp))
 
-                            OutlinedTextField(
+                            SproutOutlinedTextField(
                                 value = extranetInput,
                                 onValueChange = { extranetInput = it },
                                 label = { Text("外网 URL (WAN)") },

@@ -5,7 +5,7 @@ import datetime
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from app.db.session import Base
-from app.models.note import Attachment
+from app.models.note import Attachment, AttachmentRole
 from app.services.migrate_attachments import migrate_attachments
 from app.core.config import settings
 
@@ -47,10 +47,24 @@ def test_migration_logic(tmp_path):
             
         # Add DB records
         created_time = datetime.datetime(2026, 8, 1, 12, 0, 0, tzinfo=datetime.timezone.utc)
-        
+        role = AttachmentRole(
+            id=1,
+            code="QUESTION",
+            name="题目",
+            short_label="题",
+            color_token="ink",
+            is_default=True,
+            is_spoiler=False,
+            sort_order=10,
+            is_active=True,
+        )
+        db.add(role)
+        db.flush()
+
         att1 = Attachment(
             id=uuid.uuid4(),
             note_id=uuid.UUID(note_id),
+            role_id=role.id,
             file_type="IMAGE",
             storage_path=old_rel_path_1,
             original_name="file1.png",
@@ -60,6 +74,7 @@ def test_migration_logic(tmp_path):
         att2 = Attachment(
             id=uuid.uuid4(),
             note_id=uuid.UUID(note_id),
+            role_id=role.id,
             file_type="AUDIO",
             storage_path=old_rel_path_2,
             original_name="file2.mp3",

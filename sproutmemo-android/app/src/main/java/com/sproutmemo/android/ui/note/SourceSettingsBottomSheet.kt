@@ -1,6 +1,7 @@
 package com.sproutmemo.android.ui.note
 
-import android.widget.Toast
+import com.sproutmemo.android.ui.components.SproutToastController
+import com.sproutmemo.android.ui.components.SproutToastHost
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -27,11 +28,17 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.core.tween
 import androidx.activity.compose.BackHandler
 import kotlinx.coroutines.launch
+import com.sproutmemo.android.ui.components.ConfigureDialogImeResize
+import com.sproutmemo.android.ui.components.LocalImeScrollExtraBottomPadding
 import com.sproutmemo.android.ui.components.StyledDropdown
 import com.sproutmemo.android.ui.components.RequiredLabel
 import com.sproutmemo.android.ui.components.SelectableOptionCard
 import com.sproutmemo.android.ui.components.StationeryIcon
 import com.sproutmemo.android.ui.components.gridPaper
+import com.sproutmemo.android.stt.SproutSttHolder
+import com.sproutmemo.android.ui.components.voice.VoiceFormController
+import com.sproutmemo.android.ui.components.voice.VoiceIslandOverlay
+import com.sproutmemo.android.ui.components.voice.VoiceTargetField
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -42,6 +49,12 @@ fun SourceSettingsBottomSheet(
 ) {
     val colors = LocalAppColors.current
     val context = LocalContext.current
+
+    val sttCoordinator = remember(context) { SproutSttHolder.getCoordinator(context) }
+    val sttUiState by sttCoordinator.uiState.collectAsState()
+    val bookPageTarget = remember { VoiceTargetField("book_page", "页码", "页码", isTitleLike = true) }
+    val paperNameTarget = remember { VoiceTargetField("paper_name", "试卷", "试卷名称", isTitleLike = true) }
+    val voiceController = remember { VoiceFormController(bookPageTarget) }
 
     val stages by viewModel.stages.collectAsState()
     val semesters by viewModel.semesters.collectAsState()
@@ -97,6 +110,7 @@ fun SourceSettingsBottomSheet(
             decorFitsSystemWindows = false
         )
     ) {
+        ConfigureDialogImeResize()
         AnimatedVisibility(
             visible = isVisible,
             enter = slideInHorizontally(
@@ -113,11 +127,18 @@ fun SourceSettingsBottomSheet(
                 modifier = Modifier.fillMaxSize(),
                 color = colors.darkBg
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .gridPaper(colors.darkBg, colors.rule)
-                ) {
+                CompositionLocalProvider(LocalImeScrollExtraBottomPadding provides 96.dp) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .navigationBarsPadding()
+                            .imePadding()
+                    ) {
+                        Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .gridPaper(colors.darkBg, colors.rule)
+                    ) {
                     // Header Bar with Back Button and Title
                     Row(
                         modifier = Modifier
@@ -210,7 +231,11 @@ fun SourceSettingsBottomSheet(
                                 label = "习题册",
                                 iconText = "book",
                                 isSelected = sourceType == "BOOK",
-                                onClick = { viewModel.sourceType.value = "BOOK" },
+                                onClick = {
+                                    viewModel.sourceType.value = "BOOK"
+                                    viewModel.showSuggestions.value = false
+                                    viewModel.markUserModified()
+                                },
                                 colors = colors,
                                 modifier = Modifier.weight(1f)
                             )
@@ -218,7 +243,11 @@ fun SourceSettingsBottomSheet(
                                 label = "试卷/其它",
                                 iconText = "file",
                                 isSelected = sourceType == "PAPER",
-                                onClick = { viewModel.sourceType.value = "PAPER" },
+                                onClick = {
+                                    viewModel.sourceType.value = "PAPER"
+                                    viewModel.showSuggestions.value = false
+                                    viewModel.markUserModified()
+                                },
                                 colors = colors,
                                 modifier = Modifier.weight(1f)
                             )
@@ -227,202 +256,177 @@ fun SourceSettingsBottomSheet(
                         Spacer(modifier = Modifier.height(16.dp))
 
                         // 3. Conditional Layout based on Source Type
-                        if (sourceType == "BOOK") {
-                            // Book selector
-                            val currentBook = books.find { it.id == selectedQuestionSourceId }
-                            StyledDropdown(
-                                label = "关联已存习题册",
-                                items = books,
-                                selectedItem = currentBook,
-                                itemToString = { it.name },
-                                onItemSelected = { viewModel.selectedQuestionSourceId.value = it.id },
-                                isRequired = true
-                            )
-                            if (books.isEmpty()) {
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = "当前学科下暂无已创建的习题册。录题只能选择已有习题册，请先前往「我的习题册」录入书架。",
-                                    color = colors.neonAmber,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold
+                        SourceVoiceBinderAndFields(
+                            sourceType = sourceType,
+                            pageNumber = pageNumber,
+                            onPageNumberChange = {
+                                viewModel.pageNumber.value = it
+                                viewModel.markUserModified()
+                            },
+                            sourcePaperName = sourcePaperName,
+                            onPaperNameChange = {
+                                viewModel.sourcePaperName.value = it
+                                viewModel.markUserModified()
+                                viewModel.fetchPaperSuggestions(it)
+                                viewModel.showSuggestions.value = true
+                            },
+                            paperSuggestions = paperSuggestions,
+                            showSuggestions = showSuggestions,
+                            onSelectSuggestion = { item ->
+                                viewModel.sourcePaperName.value = item.name
+                                viewModel.showSuggestions.value = false
+                                viewModel.markUserModified()
+                            },
+                            onPaperVoicePopulated = { merged ->
+                                viewModel.fetchPaperSuggestions(merged)
+                                viewModel.showSuggestions.value = true
+                            },
+                            voiceController = voiceController,
+                            isVoiceEnabled = sttUiState.isFeatureEnabled,
+                            pageTarget = bookPageTarget,
+                            paperTarget = paperNameTarget,
+                            renderBookPageField = { pageVal, onPageValChange, highlightAlpha, onFocus ->
+                                val currentBook = books.find { it.id == selectedQuestionSourceId }
+                                StyledDropdown(
+                                    label = "关联已存习题册",
+                                    items = books,
+                                    selectedItem = currentBook,
+                                    itemToString = { it.name },
+                                    onItemSelected = {
+                                        viewModel.selectedQuestionSourceId.value = it.id
+                                        viewModel.markUserModified()
+                                    },
+                                    isRequired = true
                                 )
-                            }
+                                if (books.isEmpty()) {
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = "当前学科下暂无已创建的习题册。录题只能选择已有习题册，请先前往「我的习题册」录入书架。",
+                                        color = colors.neonAmber,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
 
-                            Spacer(modifier = Modifier.height(12.dp))
+                                Spacer(modifier = Modifier.height(12.dp))
 
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                // Chapter/Unit selector
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    val currentUnit = units.find { it.id == selectedUnitCode }
+                                    StyledDropdown(
+                                        label = "章节单元",
+                                        items = units,
+                                        selectedItem = currentUnit,
+                                        itemToString = { it.name },
+                                        onItemSelected = {
+                                            viewModel.selectedUnitCode.value = it.id
+                                            viewModel.markUserModified()
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                        isRequired = true
+                                    )
+
+                                    SourceOutlinedField(
+                                        value = pageVal,
+                                        onValueChange = onPageValChange,
+                                        labelText = "页码 (如 P.45)",
+                                        highlightBorderAlpha = highlightAlpha,
+                                        onFocusChange = onFocus,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            },
+                            renderPaperNameField = { paperVal, onPaperValChange, highlightAlpha, onFocus ->
+                                val currentCat = paperCategories.find { it.code == paperCategory }
+                                StyledDropdown(
+                                    label = "试卷分类",
+                                    items = paperCategories,
+                                    selectedItem = currentCat,
+                                    itemToString = { it.name },
+                                    onItemSelected = {
+                                        viewModel.paperCategory.value = it.code
+                                        viewModel.markUserModified()
+                                        viewModel.fetchPaperSuggestions(sourcePaperName)
+                                    },
+                                    isRequired = true
+                                )
+
+                                Spacer(modifier = Modifier.height(12.dp))
+
                                 val currentUnit = units.find { it.id == selectedUnitCode }
                                 StyledDropdown(
                                     label = "章节单元",
                                     items = units,
                                     selectedItem = currentUnit,
                                     itemToString = { it.name },
-                                    onItemSelected = { viewModel.selectedUnitCode.value = it.id },
-                                    modifier = Modifier.weight(1f),
+                                    onItemSelected = {
+                                        viewModel.selectedUnitCode.value = it.id
+                                        viewModel.markUserModified()
+                                        viewModel.fetchPaperSuggestions(sourcePaperName)
+                                    },
                                     isRequired = true
                                 )
 
-                                // Page number
-                                OutlinedTextField(
-                                    value = pageNumber,
-                                    onValueChange = { viewModel.pageNumber.value = it },
-                                    label = { RequiredLabel("页码 (如 P.45)", isRequired = true) },
-                                    colors = OutlinedTextFieldDefaults.colors(
-                                        focusedTextColor = colors.textPrimary,
-                                        unfocusedTextColor = colors.textPrimary,
-                                        focusedBorderColor = colors.neonBlue,
-                                        unfocusedBorderColor = colors.textSecondary.copy(alpha = 0.3f),
-                                        focusedLabelColor = colors.neonBlue,
-                                        unfocusedLabelColor = colors.textSecondary
-                                    ),
-                                    modifier = Modifier.weight(1f),
-                                    shape = RoundedCornerShape(12.dp),
-                                    singleLine = true
+                                Spacer(modifier = Modifier.height(12.dp))
+
+                                SourceOutlinedField(
+                                    value = paperVal,
+                                    onValueChange = onPaperValChange,
+                                    labelText = "自定义来源/试卷名称",
+                                    highlightBorderAlpha = highlightAlpha,
+                                    onFocusChange = onFocus,
+                                    modifier = Modifier.fillMaxWidth()
                                 )
                             }
-                        } else {
-                            // Paper Category selector
-                            val currentCat = paperCategories.find { it.code == paperCategory }
-                            StyledDropdown(
-                                label = "试卷分类",
-                                items = paperCategories,
-                                selectedItem = currentCat,
-                                itemToString = { it.name },
-                                onItemSelected = {
-                                    viewModel.paperCategory.value = it.code
-                                    viewModel.fetchPaperSuggestions(sourcePaperName)
-                                },
-                                isRequired = true
-                            )
-
-                            Spacer(modifier = Modifier.height(12.dp))
-
-                            // Chapter/Unit selector
-                            val currentUnit = units.find { it.id == selectedUnitCode }
-                            StyledDropdown(
-                                label = "章节单元",
-                                items = units,
-                                selectedItem = currentUnit,
-                                itemToString = { it.name },
-                                onItemSelected = {
-                                    viewModel.selectedUnitCode.value = it.id
-                                    viewModel.fetchPaperSuggestions(sourcePaperName)
-                                },
-                                isRequired = true
-                            )
-
-                            Spacer(modifier = Modifier.height(12.dp))
-
-                            // Custom Paper Name with Autocomplete
-                            var isFocused by remember { mutableStateOf(false) }
-                            Column(modifier = Modifier.fillMaxWidth()) {
-                                OutlinedTextField(
-                                    value = sourcePaperName,
-                                    onValueChange = {
-                                        viewModel.sourcePaperName.value = it
-                                        viewModel.fetchPaperSuggestions(it)
-                                        viewModel.showSuggestions.value = true
-                                    },
-                                    label = { RequiredLabel("自定义来源/试卷名称", isRequired = true) },
-                                    colors = OutlinedTextFieldDefaults.colors(
-                                        focusedTextColor = colors.textPrimary,
-                                        unfocusedTextColor = colors.textPrimary,
-                                        focusedBorderColor = colors.neonBlue,
-                                        unfocusedBorderColor = colors.textSecondary.copy(alpha = 0.3f),
-                                        focusedLabelColor = colors.neonBlue,
-                                        unfocusedLabelColor = colors.textSecondary
-                                    ),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .onFocusChanged { isFocused = it.isFocused },
-                                    shape = RoundedCornerShape(12.dp),
-                                    singleLine = true
-                                )
-
-                                if (isFocused && showSuggestions && paperSuggestions.isNotEmpty()) {
-                                    Card(
-                                        shape = RoundedCornerShape(12.dp),
-                                        colors = CardDefaults.cardColors(containerColor = colors.cardBg),
-                                        border = BorderStroke(1.dp, colors.textSecondary.copy(alpha = 0.2f)),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(top = 4.dp)
-                                            .heightIn(max = 160.dp)
-                                    ) {
-                                        Column(
-                                            modifier = Modifier
-                                                .verticalScroll(rememberScrollState())
-                                                .padding(4.dp)
-                                        ) {
-                                            paperSuggestions.forEach { item ->
-                                                Text(
-                                                    text = item.name,
-                                                    color = colors.textPrimary,
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .clickable {
-                                                            viewModel.sourcePaperName.value = item.name
-                                                            viewModel.showSuggestions.value = false
-                                                        }
-                                                        .padding(vertical = 10.dp, horizontal = 12.dp),
-                                                    fontSize = 14.sp
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                        )
 
                         Spacer(modifier = Modifier.height(24.dp))
 
                         Button(
                             onClick = {
                                 if (selectedStageId.isBlank()) {
-                                    Toast.makeText(context, "请选择学习阶段", Toast.LENGTH_SHORT).show()
+                                    SproutToastController.warning("请选择学习阶段")
                                     return@Button
                                 }
                                 if (selectedSemesterId.isBlank()) {
-                                    Toast.makeText(context, "请选择学期", Toast.LENGTH_SHORT).show()
+                                    SproutToastController.warning("请选择学期")
                                     return@Button
                                 }
                                 if (selectedSubjectId.isBlank()) {
-                                    Toast.makeText(context, "请选择学科", Toast.LENGTH_SHORT).show()
+                                    SproutToastController.warning("请选择学科")
                                     return@Button
                                 }
 
                                 if (sourceType == "BOOK") {
                                     if (selectedQuestionSourceId.isBlank()) {
-                                        Toast.makeText(context, "请选择关联的已存习题册", Toast.LENGTH_SHORT).show()
+                                        SproutToastController.warning("请选择关联的已存习题册")
                                         return@Button
                                     }
                                     if (selectedUnitCode.isBlank()) {
-                                        Toast.makeText(context, "请选择章节单元", Toast.LENGTH_SHORT).show()
+                                        SproutToastController.warning("请选择章节单元")
                                         return@Button
                                     }
                                     if (pageNumber.isBlank()) {
-                                        Toast.makeText(context, "请输入页码", Toast.LENGTH_SHORT).show()
+                                        SproutToastController.warning("请输入页码")
                                         return@Button
                                     }
                                     if (!pageNumber.any { it.isDigit() }) {
-                                        Toast.makeText(context, "页码格式不正确，必须包含数字数值", Toast.LENGTH_SHORT).show()
+                                        SproutToastController.warning("页码格式不正确，必须包含数字数值")
                                         return@Button
                                     }
                                 } else {
                                     if (paperCategory.isBlank()) {
-                                        Toast.makeText(context, "请选择试卷分类", Toast.LENGTH_SHORT).show()
+                                        SproutToastController.warning("请选择试卷分类")
                                         return@Button
                                     }
                                     if (selectedUnitCode.isBlank()) {
-                                        Toast.makeText(context, "请选择章节单元", Toast.LENGTH_SHORT).show()
+                                        SproutToastController.warning("请选择章节单元")
                                         return@Button
                                     }
                                     if (sourcePaperName.isBlank()) {
-                                        Toast.makeText(context, "请输入自定义来源/试卷名称", Toast.LENGTH_SHORT).show()
+                                        SproutToastController.warning("请输入自定义来源/试卷名称")
                                         return@Button
                                     }
                                 }
@@ -437,6 +441,20 @@ fun SourceSettingsBottomSheet(
                         ) {
                             Text("确定", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                         }
+
+                            Spacer(modifier = Modifier.height(104.dp))
+                        }
+                        }
+
+                        val activeTargets = remember(sourceType) {
+                            listOf(if (sourceType == "BOOK") bookPageTarget else paperNameTarget)
+                        }
+                        VoiceIslandOverlay(
+                            targets = activeTargets,
+                            voiceController = voiceController,
+                            sttCoordinator = sttCoordinator
+                        )
+                        SproutToastHost(applySystemInsetPadding = false)
                     }
                 }
             }

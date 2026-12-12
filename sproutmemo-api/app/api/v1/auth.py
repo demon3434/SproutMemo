@@ -9,7 +9,7 @@ from app.models.system import RefreshToken, Subject
 from app.schemas.user import UserRegister, UserLogin, TokenResponse, TokenRefresh, UserOut, UserDetailOut, StudentProfileOut
 from app.core.security import get_password_hash, verify_password
 from app.core.auth_utils import create_access_token, create_refresh_token, decode_token
-from app.core.exceptions import AppException, AuthException
+from app.core.exceptions import AppException, AuthException, NotFoundException
 from app.core.response import ok
 from app.core.config import settings
 from app.core.deps import get_current_user
@@ -44,6 +44,8 @@ def get_user_detail_response(user: User, db: Session) -> UserDetailOut:
                     username=student_user.username,
                     role=student_user.role,
                     nickname=student_user.nickname,
+                    theme_id=student_user.theme_id,
+                    video_quality=student_user.video_quality,
                     created_at=student_user.created_at,
                     student_profile=child_profile,
                     bound_students=None
@@ -54,6 +56,8 @@ def get_user_detail_response(user: User, db: Session) -> UserDetailOut:
         username=user.username,
         role=user.role,
         nickname=user.nickname,
+        theme_id=user.theme_id,
+        video_quality=user.video_quality,
         created_at=user.created_at,
         student_profile=student_profile,
         bound_students=bound_students
@@ -219,10 +223,15 @@ def get_me(current_user: User = Depends(get_current_user), db: Session = Depends
 from pydantic import BaseModel, Field
 from typing import Optional
 
+ALLOWED_VIDEO_QUALITIES = {"360p", "480p", "720p", "1080p"}
+
+
 class ProfileUpdate(BaseModel):
     nickname: Optional[str] = Field(None, max_length=100)
     password: Optional[str] = Field(None, min_length=6)
     semester_offset: Optional[int] = None
+    theme_id: Optional[int] = Field(None, ge=1)
+    video_quality: Optional[str] = None
 
 
 @router.put("/profile", response_model=dict)
@@ -231,7 +240,7 @@ def update_profile(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    """Update current user's profile info (nickname, password, or student semester_offset)"""
+    """Update current user's profile info (nickname, password, preferences, or student semester_offset)"""
     if data.nickname is not None:
         current_user.nickname = data.nickname.strip() or None
 
@@ -239,6 +248,15 @@ def update_profile(
         pwd = data.password.strip()
         if pwd:
             current_user.password_hash = get_password_hash(pwd)
+
+    if data.theme_id is not None:
+        current_user.theme_id = data.theme_id
+
+    if data.video_quality is not None:
+        normalized_quality = data.video_quality.strip().lower()
+        if normalized_quality not in ALLOWED_VIDEO_QUALITIES:
+            raise AppException(code=400, message="视频压缩品质仅支持 360p、480p、720p 或 1080p")
+        current_user.video_quality = normalized_quality
 
     if data.semester_offset is not None:
         if current_user.role != "STUDENT":

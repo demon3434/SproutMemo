@@ -15,7 +15,10 @@ export const themeList = generatedThemes.map((t) => ({
   textPrimary: t.ink,
   textSecondary: t.muted,
   neonBlue: t.accent,
-  accentDeep: t.accentDeep
+  accentDeep: t.accentDeep,
+  success: t.success,
+  danger: t.danger,
+  warning: t.warning
 }));
 
 export const defaultTheme = themeList.find((t) => t.id === 18) || themeList[0];
@@ -41,6 +44,9 @@ export function applyTheme(themeId) {
   root.style.setProperty('--color-accent-deep', theme.accentDeep);
   root.style.setProperty('--color-accent-ink', '#FEFDF9');
   root.style.setProperty('--color-focus', theme.neonBlue);
+  root.style.setProperty('--color-success', theme.success || '#15803D');
+  root.style.setProperty('--color-danger', theme.danger || '#C82323');
+  root.style.setProperty('--color-warning', theme.warning || '#D97706');
 
   // 兼容现有视图与组件引用的语义变量
   root.style.setProperty('--primary', theme.neonBlue);

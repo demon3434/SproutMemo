@@ -17,6 +17,8 @@ class User(Base):
     role: Mapped[str] = mapped_column(String(20), nullable=False, index=True)  # ADMIN, STUDENT, PARENT
     nickname: Mapped[str | None] = mapped_column(String(100), nullable=True)
     is_active: Mapped[bool] = mapped_column(default=True, nullable=False)
+    theme_id: Mapped[int] = mapped_column(Integer, default=18, server_default="18", nullable=False)
+    video_quality: Mapped[str] = mapped_column(String(16), default="720p", server_default="720p", nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False
     )

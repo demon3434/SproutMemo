@@ -37,6 +37,8 @@ class UserLogin(BaseModel):
 class UserOut(UserBase):
     id: uuid.UUID
     role: str
+    theme_id: int = 18
+    video_quality: str = "720p"
     created_at: datetime
 
     class Config:

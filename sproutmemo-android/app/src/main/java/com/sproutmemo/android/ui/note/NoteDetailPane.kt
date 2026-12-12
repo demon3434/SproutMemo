@@ -12,17 +12,30 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.sproutmemo.android.data.remote.ApiClient
+import com.sproutmemo.android.data.remote.model.AttachmentRoleDto
 import com.sproutmemo.android.data.remote.model.NoteDto
+import com.sproutmemo.android.data.sync.NoteSyncManager
 import com.sproutmemo.android.ui.components.MasteryStampRow
+import com.sproutmemo.android.ui.components.SproutToastController
 import com.sproutmemo.android.ui.components.StarRatingStickerBar
 import com.sproutmemo.android.ui.components.StationeryCard
 import com.sproutmemo.android.ui.components.StationeryIcon
 import com.sproutmemo.android.ui.components.StationeryLinedNoteBox
+import com.sproutmemo.android.ui.components.VideoPlayerDialog
+import com.sproutmemo.android.ui.components.partitionNoteByRole
+import com.sproutmemo.android.ui.review.EnvelopeVerticalBounds
+import com.sproutmemo.android.ui.review.FloatingAnswerCollapsePill
+import com.sproutmemo.android.ui.review.ReviewAnswerEnvelope
+import com.sproutmemo.android.ui.review.ReviewMediaSection
+import com.sproutmemo.android.ui.review.collapseEnvelopesWithSmoothScroll
+import com.sproutmemo.android.ui.review.rememberFloatingCollapseState
 import com.sproutmemo.android.ui.theme.LocalAppColors
 import kotlinx.coroutines.delay
 
@@ -31,12 +44,12 @@ fun NoteDetailPane(
     note: NoteDto?,
     userRole: String,
     viewModel: NoteListViewModel,
+    attachmentRoles: List<AttachmentRoleDto> = emptyList(),
     onDelete: (String) -> Unit,
     onEdit: (String) -> Unit,
-    onOpenLightbox: (List<String>, Int) -> Unit
+    onOpenScopedImages: (List<String>, List<String>, Int) -> Unit
 ) {
     val colors = LocalAppColors.current
-    val context = LocalContext.current
 
     if (note == null) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -59,20 +72,27 @@ fun NoteDetailPane(
     var pendingReviewPool by remember { mutableStateOf<Boolean?>(null) }
     var showConfirmDialog by remember { mutableStateOf(false) }
     var isSaving by remember { mutableStateOf(false) }
-    var snackMsg by remember { mutableStateOf<String?>(null) }
 
-    val imageAttachments = remember(note.id, note.attachments) {
-        note.attachments.filter { it.file_type?.equals("IMAGE", ignoreCase = true) == true }
+    val partitioned = remember(note.id, note.attachments, note.answer_text, attachmentRoles) {
+        partitionNoteByRole(note, attachmentRoles)
     }
-    val audioAttachments = remember(note.id, note.attachments) {
-        note.attachments.filter { it.file_type?.equals("AUDIO", ignoreCase = true) == true }
-    }
-    val videoAttachments = remember(note.id, note.attachments) {
-        note.attachments.filter { it.file_type?.equals("VIDEO", ignoreCase = true) == true }
-    }
-    val imageUrls = remember(note.id, note.attachments) {
-        imageAttachments.map { ApiClient.getFullAttachmentUrl(context, it.storage_path) }
-    }
+    val optimisticPatches by NoteSyncManager.optimisticPatchesFlow.collectAsState()
+    val hasPendingSync = optimisticPatches[note.id]?.hasPendingSync == true
+    val revealedRoleIds = remember(note.id) { mutableStateMapOf<Int, Boolean>() }
+    val scrollState = rememberScrollState()
+    val coroutineScope = rememberCoroutineScope()
+    val collapseScrollMarginPx = with(LocalDensity.current) { 24.dp.roundToPx() }
+    var viewportHeightPx by remember { mutableIntStateOf(0) }
+    val envelopeBounds = remember(note.id) { mutableStateMapOf<Int, EnvelopeVerticalBounds>() }
+    LaunchedEffect(note.id) { scrollState.scrollTo(0) }
+    val floatingCollapseState by rememberFloatingCollapseState(
+        spoilerGroups = partitioned.spoilerGroups,
+        revealedRoleIds = revealedRoleIds,
+        envelopeBounds = envelopeBounds,
+        scrollState = scrollState,
+        viewportHeightPx = viewportHeightPx
+    )
+    var activeVideoUrl by remember { mutableStateOf<String?>(null) }
 
     if (showDeleteDialog) {
         AlertDialog(
@@ -125,9 +145,17 @@ fun NoteDetailPane(
                             onSuccess = {
                                 isSaving = false; showConfirmDialog = false
                                 pendingDifficulty = null; pendingMastery = null; pendingReviewPool = null
-                                snackMsg = "已保存 ✓"
+                                SproutToastController.success("已保存 ✓")
                             },
-                            onError = { err -> isSaving = false; snackMsg = "保存失败：$err" }
+                            onQueued = {
+                                isSaving = false; showConfirmDialog = false
+                                pendingDifficulty = null; pendingMastery = null; pendingReviewPool = null
+                                SproutToastController.info("已保存至待同步队列，联网后自动提交")
+                            },
+                            onError = { err ->
+                                isSaving = false
+                                SproutToastController.error("保存失败：$err")
+                            }
                         )
                     },
                     enabled = !isSaving
@@ -155,22 +183,38 @@ fun NoteDetailPane(
         StationeryCard(
             modifier = Modifier.fillMaxSize()
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(16.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(16.dp)
+                        .onSizeChanged { viewportHeightPx = it.height }
+                        .verticalScroll(scrollState),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
                 // Header
                 Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         Text(
                             text = "${note.subject_name ?: "未知学科"} · ${note.semester_name ?: ""}",
                             fontSize = 18.sp,
                             fontWeight = FontWeight.Bold,
-                            color = colors.textPrimary
+                            color = colors.textPrimary,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
+                        if (hasPendingSync) {
+                            Box(
+                                modifier = Modifier
+                                    .background(colors.neonAmber.copy(alpha = 0.16f), RoundedCornerShape(6.dp))
+                                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                Text("待同步", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = colors.neonAmber)
+                            }
+                        }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                         if (userRole != "PARENT") {
@@ -305,63 +349,95 @@ fun NoteDetailPane(
                 }
             }
 
-            // Auxiliary text
-            DetailSection("题目与解析") {
+            // Question text
+            DetailSection("题目正文") {
                 StationeryLinedNoteBox(text = note.auxiliary_text)
             }
 
-            // Images
-            if (imageAttachments.isNotEmpty()) {
-                DetailSection("图片附件 (${imageAttachments.size})") {
-                    ImageAttachmentsSection(imageAttachments, imageUrls, onOpenLightbox)
+            // Non-spoiler question attachments
+            if (partitioned.nonSpoilerAttachments.isNotEmpty()) {
+                DetailSection("题目多媒体附件 (${partitioned.nonSpoilerAttachments.size})") {
+                    ReviewMediaSection(
+                        attachments = partitioned.nonSpoilerAttachments,
+                        roles = attachmentRoles,
+                        showRoleBadge = partitioned.spoilerGroups.isNotEmpty(),
+                        imageHeight = 220.dp,
+                        videoHeight = 160.dp,
+                        onOpenScopedImages = onOpenScopedImages,
+                        onOpenVideo = { activeVideoUrl = it }
+                    )
                 }
             }
 
-            // Audios
-            if (audioAttachments.isNotEmpty()) {
-                DetailSection("音频附件 (${audioAttachments.size})") {
-                    audioAttachments.forEach { attach ->
-                        AudioPlayerWidget(
-                            url = ApiClient.getFullAttachmentUrl(context, attach.storage_path),
-                            title = attach.title ?: attach.original_name,
-                            fileSize = attach.file_size
+            // Spoiler answer envelopes (collapsed by default, reset on note switch)
+            partitioned.spoilerGroups.forEach { group ->
+                val isRevealed = revealedRoleIds[group.role.id] == true
+                ReviewAnswerEnvelope(
+                    group = group,
+                    allRoles = attachmentRoles,
+                    expanded = isRevealed,
+                    imageHeight = 220.dp,
+                    videoHeight = 160.dp,
+                    onToggle = { revealedRoleIds[group.role.id] = !isRevealed },
+                    onCollapseFromBottom = {
+                        collapseEnvelopesWithSmoothScroll(
+                            roleIdsToCollapse = listOf(group.role.id),
+                            revealedRoleIds = revealedRoleIds,
+                            envelopeBounds = envelopeBounds,
+                            scrollState = scrollState,
+                            coroutineScope = coroutineScope,
+                            topMarginPx = collapseScrollMarginPx
                         )
+                    },
+                    onOpenScopedImages = onOpenScopedImages,
+                    onOpenVideo = { activeVideoUrl = it },
+                    modifier = Modifier.onGloballyPositioned { coords ->
+                        val top = coords.positionInParent().y.toInt()
+                        envelopeBounds[group.role.id] = EnvelopeVerticalBounds(top, top + coords.size.height)
                     }
-                }
-            }
-
-            // Videos
-            if (videoAttachments.isNotEmpty()) {
-                DetailSection("视频附件 (${videoAttachments.size})") {
-                    videoAttachments.forEach { attach ->
-                        VideoPlayerWidget(
-                            url = ApiClient.getFullAttachmentUrl(context, attach.storage_path),
-                            title = attach.title ?: attach.original_name,
-                            fileSize = attach.file_size
-                        )
-                    }
-                }
+                )
             }
 
             Spacer(Modifier.height(16.dp))
-        }
+                }
+
+                FloatingAnswerCollapsePill(
+                    state = floatingCollapseState,
+                    onClick = { target ->
+                        collapseEnvelopesWithSmoothScroll(
+                            roleIdsToCollapse = target.expandedGroupIds,
+                            revealedRoleIds = revealedRoleIds,
+                            envelopeBounds = envelopeBounds,
+                            scrollState = scrollState,
+                            coroutineScope = coroutineScope,
+                            topMarginPx = collapseScrollMarginPx
+                        )
+                    },
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 16.dp, bottom = 16.dp)
+                )
+            }
         }
 
-        snackMsg?.let { msg ->
-            LaunchedEffect(msg) { delay(2500); snackMsg = null }
-            Snackbar(
-                modifier = Modifier.align(Alignment.BottomCenter).padding(16.dp),
-                action = { TextButton(onClick = { snackMsg = null }) { Text("×") } }
-            ) { Text(msg) }
+        activeVideoUrl?.let { url ->
+            VideoPlayerDialog(
+                videoUrl = url,
+                onDismiss = { activeVideoUrl = null }
+            )
         }
     }
 }
 
 @Composable
-private fun DetailSection(title: String, content: @Composable ColumnScope.() -> Unit) {
+private fun DetailSection(
+    title: String,
+    titleColor: Color? = null,
+    content: @Composable ColumnScope.() -> Unit
+) {
     val colors = LocalAppColors.current
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(title, fontSize = 14.5.sp, fontWeight = FontWeight.Bold, color = colors.neonBlue)
+        Text(title, fontSize = 14.5.sp, fontWeight = FontWeight.Bold, color = titleColor ?: colors.neonBlue)
         content()
     }
 }

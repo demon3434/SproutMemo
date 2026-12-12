@@ -175,7 +175,7 @@ fun NoteListFilterCard(
                         viewModel.sourceType.value = ""
                         viewModel.subjects.value = emptyList()
                         if (userRole == "PARENT") {
-                            viewModel.initializeDefaultFilters(userRole, null)
+                            viewModel.initializeDefaultFilters(userRole, null, forceReinit = true)
                         } else {
                             viewModel.fetchNotes(resetPage = true)
                         }

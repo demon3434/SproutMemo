@@ -2,10 +2,10 @@
   <div
     v-if="visible && index !== null && images[index]"
     class="img-preview-overlay"
-    @click="handleClose"
+    v-on="backdropClose"
     @wheel.prevent="handleZoomWheel"
   >
-    <button class="preview-close-btn" @click="handleClose">×</button>
+    <button class="preview-close-btn" @click.stop="handleClose">×</button>
 
     <div class="preview-zoom-controls" @click.stop>
       <button class="zoom-btn" @click="zoomOut" title="缩小"><AppIcon name="minus" :size="15" /></button>
@@ -61,6 +61,7 @@
 <script setup>
 import { ref, watch, onUnmounted } from 'vue';
 import AppIcon from './AppIcon.vue';
+import { useBackdropClose } from '../composables/useBackdropClose.js';
 
 const props = defineProps({
   visible: { type: Boolean, required: true },
@@ -70,6 +71,7 @@ const props = defineProps({
 });
 
 const emit = defineEmits(['close', 'update:index', 'rotate-left', 'rotate-right']);
+const backdropClose = useBackdropClose(() => handleClose());
 
 const zoomScale = ref(1);
 

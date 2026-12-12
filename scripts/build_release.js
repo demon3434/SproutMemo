@@ -4,7 +4,6 @@ const path = require('path');
 
 const rootDir = path.resolve(__dirname, '..');
 const androidDir = path.join(rootDir, 'sproutmemo-android');
-const releasesDir = path.join(rootDir, 'releases');
 const jbrPath = 'D:\\Program Files\\04.IDE\\Android Studio\\jbr';
 
 console.log('========================================================');
@@ -22,10 +21,6 @@ const env = {
   PATH: `${path.join(jbrPath, 'bin')};${process.env.PATH}`
 };
 
-if (!fs.existsSync(releasesDir)) {
-  fs.mkdirSync(releasesDir, { recursive: true });
-}
-
 console.log('[*] 正在执行 Gradle 构建: gradlew.bat assembleRelease...');
 try {
   execSync('gradlew.bat assembleRelease', {
@@ -39,7 +34,8 @@ try {
   process.exit(1);
 }
 
-const apkOutput = path.join(androidDir, 'app/build/outputs/apk/release/app-release.apk');
+const targetAbi = 'arm64-v8a';
+const apkOutput = path.join(androidDir, `app/build/outputs/apk/release/app-${targetAbi}-release.apk`);
 if (!fs.existsSync(apkOutput)) {
   console.error('[!] 错误: 未在输出目录找到 APK 文件:', apkOutput);
   process.exit(1);
@@ -52,20 +48,8 @@ const gradleContent = fs.readFileSync(path.join(androidDir, 'app/build.gradle.kt
 const verMatch = gradleContent.match(/versionName\s*=\s*"([^"]+)"/);
 const appVersion = verMatch ? verMatch[1] : '1.0';
 
-const targetVersionApk = path.join(releasesDir, `SproutMemo-v${appVersion}-release.apk`);
-const targetLatestApk = path.join(releasesDir, 'SproutMemo-latest-release.apk');
-const targetGenericApk = path.join(releasesDir, 'SproutMemo-release.apk');
-const rootGenericApk = path.join(rootDir, 'SproutMemo-release.apk');
-
-fs.copyFileSync(apkOutput, targetVersionApk);
-fs.copyFileSync(apkOutput, targetLatestApk);
-fs.copyFileSync(apkOutput, targetGenericApk);
-fs.copyFileSync(apkOutput, rootGenericApk);
-
 console.log('\n========================================================');
-console.log(`🎉 Release APK v${appVersion} 打包发布成功！`);
+console.log(`🎉 Release APK v${appVersion} (${targetAbi}) 打包成功！`);
 console.log(`APK 文件大小: ${sizeMb} MB`);
-console.log(`根目录归档: SproutMemo-release.apk`);
-console.log(`版本库归档: releases/SproutMemo-v${appVersion}-release.apk`);
-console.log(`最新滚动版: releases/SproutMemo-latest-release.apk`);
+console.log(`输出路径: ${apkOutput}`);
 console.log('========================================================\n');

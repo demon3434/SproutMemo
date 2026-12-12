@@ -70,6 +70,12 @@
 
           <div class="menu-category-title" v-if="!isSidebarCollapsed">系统管理</div>
           <ul class="sidebar-submenu">
+            <router-link to="/stt-models" custom v-slot="{ navigate, isActive }">
+              <li class="sidebar-subitem" :class="{ active: isActive }" @click="navigate">
+                <span class="menu-icon"><AppIcon name="mic" :size="18" /></span>
+                <span v-if="!isSidebarCollapsed">语音模型管理</span>
+              </li>
+            </router-link>
             <router-link to="/backup" custom v-slot="{ navigate, isActive }">
               <li class="sidebar-subitem" :class="{ active: isActive }" @click="navigate">
                 <span class="menu-icon"><AppIcon name="database" :size="18" /></span>
@@ -265,6 +271,7 @@ const brandJustify = computed(() => {
 async function checkAuth() {
   if (!tokens.getAccess()) {
     currentUser.value = null;
+    resetThemeToDefault();
     loading.value = false;
     router.push('/login');
     return;
@@ -273,6 +280,12 @@ async function checkAuth() {
     const res = await api.get('/auth/me');
     if (res.ok) {
       currentUser.value = (await res.json()).data;
+      const serverThemeId = Number(currentUser.value?.theme_id);
+      if (Number.isInteger(serverThemeId) && serverThemeId > 0) {
+        localStorage.setItem('theme-id', String(serverThemeId));
+        applyTheme(serverThemeId);
+        window.dispatchEvent(new Event('theme-updated'));
+      }
       if (currentUser.value.role === 'PARENT' && currentUser.value.bound_students && currentUser.value.bound_students.length > 0) {
         if (!activeChildId.value) {
           activeChildId.value = currentUser.value.bound_students[0].id;
@@ -286,16 +299,26 @@ async function checkAuth() {
         } else {
           router.push('/notes/list');
         }
+      } else if (route.meta?.role && route.meta.role !== currentUser.value.role) {
+        if (currentUser.value.role === 'ADMIN') {
+          router.push('/users');
+        } else if (currentUser.value.role === 'PARENT') {
+          router.push('/parent/children');
+        } else {
+          router.push('/notes/list');
+        }
       }
     } else {
       tokens.clear();
       currentUser.value = null;
+      resetThemeToDefault();
       router.push('/login');
     }
   } catch (err) {
     console.error(err);
     tokens.clear();
     currentUser.value = null;
+    resetThemeToDefault();
     router.push('/login');
   } finally {
     loading.value = false;
@@ -306,15 +329,34 @@ watch(activeChildId, (newId) => {
   window.dispatchEvent(new CustomEvent('child-changed', { detail: newId }));
 });
 
+watch(
+  () => route.fullPath,
+  () => {
+    const user = currentUser.value;
+    if (user && route.meta?.role && route.meta.role !== user.role) {
+      if (user.role === 'ADMIN') router.push('/users');
+      else if (user.role === 'PARENT') router.push('/parent/children');
+      else router.push('/notes/list');
+    }
+  }
+);
+
 function applySavedTheme() {
   const themeId = localStorage.getItem('theme-id');
   applyTheme(themeId);
+}
+
+function resetThemeToDefault() {
+  localStorage.removeItem('theme-id');
+  applyTheme(18);
+  window.dispatchEvent(new Event('theme-updated'));
 }
 
 function logout() {
   showUserDropdown.value = false;
   tokens.clear();
   currentUser.value = null;
+  resetThemeToDefault();
   router.push('/login');
 }
 
@@ -324,6 +366,9 @@ onMounted(() => {
 
   window.addEventListener('theme-updated', () => {
     applySavedTheme();
+  });
+  window.addEventListener('logout', () => {
+    logout();
   });
 
   const handleOutsideClick = () => {

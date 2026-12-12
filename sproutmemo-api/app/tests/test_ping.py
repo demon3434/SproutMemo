@@ -5,3 +5,5 @@ def test_ping(client):
     assert json_data["code"] == 200
     assert json_data["msg"] == "success"
     assert json_data["data"] == "pong"
+    assert isinstance(json_data.get("server_id"), str)
+    assert len(json_data["server_id"].strip()) > 0

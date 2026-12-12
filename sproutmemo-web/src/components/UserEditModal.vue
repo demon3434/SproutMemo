@@ -1,5 +1,5 @@
 <template>
-  <div v-if="visible" class="modal-overlay" @click.self="$emit('close')">
+  <div v-if="visible" class="modal-overlay" v-on="backdropClose">
     <div class="modal-card">
       <h3 class="modal-title">编辑用户账号</h3>
       <p class="modal-subtitle">修改账号基础信息、学籍档案或关联绑定的学生孩子。</p>
@@ -115,6 +115,7 @@ import { ref, reactive, watch } from 'vue';
 import { api } from '../services/api.js';
 import { showAlert } from '../services/dialog.js';
 import ChildSelectModal from './ChildSelectModal.vue';
+import { useBackdropClose } from '../composables/useBackdropClose.js';
 
 const props = defineProps({
   visible: {
@@ -132,6 +133,7 @@ const props = defineProps({
 });
 
 const emit = defineEmits(['close', 'saved']);
+const backdropClose = useBackdropClose(() => emit('close'));
 
 const errorMsg = ref('');
 const isSubmitting = ref(false);

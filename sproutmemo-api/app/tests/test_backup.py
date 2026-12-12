@@ -54,6 +54,7 @@ def test_backup_and_restore_workflow(client, db, admin_headers):
     form_data = {
         "semester_id": str(semester.id),
         "subject_id": str(subject.id),
+        "answer_text": "备份测试答案",
         "mastery_level": "CLUELESS",
         "student_id": str(student.id)
     }

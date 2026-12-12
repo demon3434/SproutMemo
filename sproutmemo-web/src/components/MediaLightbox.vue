@@ -1,6 +1,6 @@
 <template>
   <Teleport to="body">
-    <div v-if="visible" class="lightbox-overlay" @click.self="close">
+    <div v-if="visible" class="lightbox-overlay" v-on="backdropClose">
       <div class="lightbox-toolbar">
         <span class="lightbox-title">{{ title || '多媒体预览' }}</span>
         <div class="zoom-controls" v-if="isImage">
@@ -50,6 +50,7 @@
 
 <script setup>
 import { ref, computed, watch } from 'vue';
+import { useBackdropClose } from '../composables/useBackdropClose.js';
 
 const props = defineProps({
   visible: { type: Boolean, default: false },
@@ -59,6 +60,7 @@ const props = defineProps({
 });
 
 const emit = defineEmits(['close']);
+const backdropClose = useBackdropClose(() => close());
 
 const scale = ref(1);
 const translateX = ref(0);

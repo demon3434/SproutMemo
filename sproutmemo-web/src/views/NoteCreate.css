@@ -200,6 +200,29 @@ textarea.form-control.locked-textarea {
   font-family: inherit !important;
 }
 
+textarea.form-control.locked-textarea.split-textarea-question {
+  height: 175px !important;
+}
+
+textarea.form-control.locked-textarea.split-textarea-answer {
+  height: 140px !important;
+  border-left: 4px solid var(--color-success) !important;
+}
+
+.answer-field-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--color-success);
+}
+
+.answer-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--color-success);
+}
+
 /* Flex select columns to fit in one line */
 .flex-select-col {
   flex: 1;

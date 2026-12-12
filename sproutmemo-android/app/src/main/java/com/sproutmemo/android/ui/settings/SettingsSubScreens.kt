@@ -1,7 +1,7 @@
 package com.sproutmemo.android.ui.settings
 
 import android.app.Application
-import android.widget.Toast
+import com.sproutmemo.android.ui.components.SproutToastController
 import android.content.Context
 import androidx.compose.foundation.background
 import androidx.activity.compose.BackHandler
@@ -31,6 +31,7 @@ import androidx.lifecycle.viewModelScope
 import com.sproutmemo.android.data.remote.ApiClient
 import com.sproutmemo.android.data.remote.DiagnosticLogger
 import com.sproutmemo.android.data.remote.model.*
+import com.sproutmemo.android.ui.components.SproutOutlinedTextField
 import com.sproutmemo.android.ui.components.StationeryCard
 import com.sproutmemo.android.ui.components.StationeryIcon
 import com.sproutmemo.android.ui.components.gridPaper
@@ -88,7 +89,7 @@ fun DebugLogView(onBack: () -> Unit) {
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        OutlinedTextField(
+        SproutOutlinedTextField(
             value = filterText,
             onValueChange = { filterText = it },
             placeholder = { Text("过滤日志...", color = Color.Gray) },
@@ -143,6 +144,7 @@ fun ChangePasswordScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.darkBg)
+            .verticalScroll(rememberScrollState())
             .padding(16.dp)
     ) {
         // Top Back Row
@@ -175,7 +177,7 @@ fun ChangePasswordScreen(
                     cursorColor = colors.neonBlue
                 )
 
-                OutlinedTextField(
+                SproutOutlinedTextField(
                     value = newPassword,
                     onValueChange = { viewModel.newPassword.value = it },
                     label = { Text("新密码") },
@@ -187,7 +189,7 @@ fun ChangePasswordScreen(
 
                 Spacer(modifier = Modifier.height(12.dp))
 
-                OutlinedTextField(
+                SproutOutlinedTextField(
                     value = confirmPassword,
                     onValueChange = { viewModel.confirmPassword.value = it },
                     label = { Text("确认新密码") },
@@ -219,6 +221,7 @@ fun ChangePasswordScreen(
                 }
             }
         }
+        Spacer(modifier = Modifier.height(32.dp))
     }
 }
 
@@ -283,7 +286,7 @@ fun ThemeSettingsScreen(
                                         .fillMaxWidth()
                                         .clickable {
                                             viewModel.selectTheme(theme.id)
-                                            Toast.makeText(context, "主题配色已更新为：${theme.name}", Toast.LENGTH_SHORT).show()
+                                            SproutToastController.success("主题配色已更新为：${theme.name}")
                                         }
                                 ) {
                                     Row(

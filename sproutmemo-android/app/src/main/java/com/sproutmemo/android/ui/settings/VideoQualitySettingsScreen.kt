@@ -1,6 +1,6 @@
 package com.sproutmemo.android.ui.settings
 
-import android.widget.Toast
+import com.sproutmemo.android.ui.components.SproutToastController
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -30,6 +30,7 @@ fun VideoQualitySettingsScreen(
     val colors = LocalAppColors.current
     val context = LocalContext.current
     val currentQuality by viewModel.videoQuality.collectAsState()
+    val wifiOnlyVideo by viewModel.wifiOnlyVideoUpload.collectAsState()
 
     val qualities = remember {
         listOf(
@@ -54,14 +55,74 @@ fun VideoQualitySettingsScreen(
         ) {
             StationeryIcon(name = "video", size = 20.dp, tint = colors.neonBlue)
             Text(
-                text = "视频上传压缩设置",
+                text = "视频上传与压缩设置",
                 fontSize = 20.sp,
                 fontWeight = FontWeight.Bold,
                 color = colors.textPrimary
             )
         }
 
-        Spacer(modifier = Modifier.height(20.dp))
+        Spacer(modifier = Modifier.height(16.dp))
+
+        StationeryCard(
+            borderColor = if (wifiOnlyVideo) colors.neonGreen else colors.neonAmber,
+            edgeColor = if (wifiOnlyVideo) colors.neonGreen else colors.neonAmber,
+            cornerRadius = 14.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "仅 Wi-Fi 自动上传视频",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.textPrimary
+                    )
+                    Text(
+                        text = "开启后移动网络下将暂停大视频后台自动上传；点击顶部云朵按钮可手动确认后继续上传。",
+                        fontSize = 12.5.sp,
+                        color = colors.textSecondary,
+                        lineHeight = 18.sp
+                    )
+                }
+                Switch(
+                    checked = wifiOnlyVideo,
+                    onCheckedChange = { enabled ->
+                        viewModel.setWifiOnlyVideoUpload(enabled)
+                        if (enabled) {
+                            SproutToastController.info("已开启「仅 Wi-Fi 自动上传视频」")
+                        } else {
+                            SproutToastController.info("已关闭省流限制，移动网络下也将自动上传待传视频")
+                        }
+                    },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color.White,
+                        checkedTrackColor = colors.neonGreen
+                    )
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(18.dp))
+
+        Text(
+            text = "视频压缩画质",
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Bold,
+            color = colors.neonBlue,
+            modifier = Modifier.padding(bottom = 6.dp)
+        )
 
         qualities.forEach { (id, label) ->
             val isSelected = currentQuality == id
@@ -74,7 +135,7 @@ fun VideoQualitySettingsScreen(
                     .padding(vertical = 6.dp)
                     .clickable {
                         viewModel.selectVideoQuality(id)
-                        Toast.makeText(context, "视频压缩品质已更新！", Toast.LENGTH_SHORT).show()
+                        SproutToastController.success("视频压缩品质已更新！")
                     }
             ) {
                 Row(
@@ -95,7 +156,7 @@ fun VideoQualitySettingsScreen(
                         selected = isSelected,
                         onClick = {
                             viewModel.selectVideoQuality(id)
-                            Toast.makeText(context, "视频压缩品质已更新！", Toast.LENGTH_SHORT).show()
+                            SproutToastController.success("视频压缩品质已更新！")
                         },
                         colors = RadioButtonDefaults.colors(
                             selectedColor = colors.neonBlue,

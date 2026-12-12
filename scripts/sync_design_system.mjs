@@ -194,7 +194,7 @@ const iconEntries = Object.entries(icons)
       return `            IconShape.Path("${item.d}", ${fill}, ${stroke}, ${sw})`;
     });
     const fb = (def.fallback || '•').replace(/"/g, '\\"');
-    return `    "${name}" to AppIconDef(\n        fallback = "${fb}",\n        shapes = listOf(\n${shapes.join(',\n')}\n        )\n    )`;
+    return `    "${name}" to AppIconDef("${fb}", listOf(\n${shapes.join(',\n')}\n    ))`;
   })
   .join(',\n');
 

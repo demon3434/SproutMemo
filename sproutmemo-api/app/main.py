@@ -12,7 +12,9 @@ from app.core.exceptions import AppException
 from app.core.response import make_response
 from app.api.v1.auth import router as auth_router
 from app.api.v1.source_books import router as source_books_router
+from app.api.v1.notes_commit import router as notes_commit_router
 from app.api.v1.notes import router as notes_router
+from app.api.v1.media import router as media_router
 from app.api.v1.system import router as system_router
 from app.api.v1.subjects import router as subjects_router
 from app.api.v1.users import router as users_router
@@ -21,10 +23,14 @@ from app.api.v1.semesters import router as semesters_router
 from app.api.v1.stages import router as stages_router
 from app.api.v1.parent import router as parent_router
 from app.api.v1.review import router as review_router
+from app.api.v1.stt import router as stt_router
+from app.services.stt_model_store import seed_default_stt_data
 from app.db.session import SessionLocal
 from app.models.user import User
+from app.models.note import AttachmentRole
 from app.models.system import SystemUnit, PaperCategory
 from app.core.security import get_password_hash
+from app.services.server_identity import get_server_id
 
 # Setup logging
 logging.basicConfig(
@@ -48,6 +54,8 @@ async def lifespan(app: FastAPI):
         logger.error(f"Database migration failed: {e}", exc_info=True)
 
     # Step 2: Seed initial data
+    server_id = get_server_id()
+    logger.info(f"Server Identity: Active server_id={server_id}")
     db = SessionLocal()
     try:
         exists = db.query(User).first()
@@ -72,10 +80,25 @@ async def lifespan(app: FastAPI):
 
         seed_system_metadata(db)
         seed_review_metadata(db)
+        seed_default_stt_data(db)
+        try:
+            from app.services.chunked_media_service import cleanup_expired_staged_media
+            from app.services.idempotency_service import cleanup_expired_idempotency_records
+            cleanup_expired_staged_media(db)
+            cleanup_expired_idempotency_records(db)
+        except Exception as cleanup_exc:
+            logger.warning(f"Startup staged media cleanup warning: {cleanup_exc}")
     except Exception as e:
         logger.error(f"Error seeding initial data: {e}", exc_info=True)
     finally:
         db.close()
+
+    # Step 2.5: Background pre-download missing on-device STT models from domestic public mirrors
+    try:
+        from app.services.stt_model_bootstrap import ensure_stt_models_background
+        ensure_stt_models_background()
+    except Exception as e:
+        logger.error(f"Failed to start STT offline model bootstrap: {e}", exc_info=True)
 
     # Step 3: Start mDNS Broadcaster
     try:
@@ -108,7 +131,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
-    expose_headers=["Content-Disposition"],
+    expose_headers=["Content-Disposition", "X-Model-Id", "X-Model-Sha256"],
 )
 
 
@@ -152,7 +175,9 @@ async def general_exception_handler(request: Request, exc: Exception):
 # Register routers
 app.include_router(auth_router, prefix="/api/v1")
 app.include_router(source_books_router, prefix="/api/v1")
+app.include_router(notes_commit_router, prefix="/api/v1")
 app.include_router(notes_router, prefix="/api/v1")
+app.include_router(media_router, prefix="/api/v1")
 app.include_router(system_router, prefix="/api/v1")
 app.include_router(subjects_router, prefix="/api/v1")
 app.include_router(users_router, prefix="/api/v1")
@@ -161,9 +186,11 @@ app.include_router(semesters_router, prefix="/api/v1")
 app.include_router(stages_router, prefix="/api/v1")
 app.include_router(parent_router, prefix="/api/v1")
 app.include_router(review_router, prefix="/api/v1")
+app.include_router(stt_router, prefix="/api/v1")
 
-# Create upload directory if not exists
+# Create upload and STT models directories if not exists
 os.makedirs(settings.UPLOAD_DIR, exist_ok=True)
+os.makedirs(settings.STT_MODELS_DIR, exist_ok=True)
 # Mount uploads static directory
 app.mount("/uploads", StaticFiles(directory=settings.UPLOAD_DIR), name="uploads")
 
@@ -171,7 +198,7 @@ app.mount("/uploads", StaticFiles(directory=settings.UPLOAD_DIR), name="uploads"
 # Standard health check endpoint
 @app.get("/api/v1/ping", tags=["Health"])
 async def ping():
-    return {"code": 200, "msg": "success", "data": "pong"}
+    return {"code": 200, "msg": "success", "data": "pong", "server_id": get_server_id()}
 
 
 def seed_system_metadata(db):
@@ -218,6 +245,38 @@ def seed_system_metadata(db):
                 if exists.name != c["name"]:
                     exists.name = c["name"]
                     logger.info(f"Updated paper category name to: {c['name']}")
+
+        attachment_roles_to_seed = [
+            {
+                "id": 1,
+                "code": "QUESTION",
+                "name": "题目",
+                "short_label": "题",
+                "color_token": "ink",
+                "is_default": True,
+                "is_spoiler": False,
+                "sort_order": 10,
+                "is_active": True,
+            },
+            {
+                "id": 2,
+                "code": "ANSWER",
+                "name": "答案解析",
+                "short_label": "答",
+                "color_token": "success",
+                "is_default": False,
+                "is_spoiler": True,
+                "sort_order": 20,
+                "is_active": True,
+            },
+        ]
+        for role_data in attachment_roles_to_seed:
+            exists = db.query(AttachmentRole).filter(
+                (AttachmentRole.id == role_data["id"]) | (AttachmentRole.code == role_data["code"])
+            ).first()
+            if not exists:
+                db.add(AttachmentRole(**role_data))
+                logger.info(f"Seeded attachment role: {role_data['name']}")
 
         db.commit()
     except Exception as e:

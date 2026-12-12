@@ -8,6 +8,7 @@ class Settings(BaseSettings):
     APP_NAME: str = "SproutMemo"
     APP_VERSION: str = "1.0.0"
     DEBUG: bool = False
+    SERVER_INSTANCE_ID: str = ""
 
     # Database (PostgreSQL default)
     DATABASE_URL: str = "postgresql://sprout:sprout@localhost:5432/sproutmemo"
@@ -24,6 +25,8 @@ class Settings(BaseSettings):
     BACKUP_DIR: str = "./data/backups"
     SNAPSHOT_DIR: str = "./data/snapshots"
     LOG_DIR: str = "./data/logs"
+    STT_MODELS_DIR: str = "./data/stt_models"
+    STT_AUTO_DOWNLOAD_MODELS: bool = True
 
     # Upload limit (bytes)
     MAX_UPLOAD_SIZE: int = 100 * 1024 * 1024      # 100MB

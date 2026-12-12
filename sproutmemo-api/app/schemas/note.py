@@ -4,10 +4,27 @@ from pydantic import BaseModel, Field, field_validator
 from typing import List, Optional
 
 
+class AttachmentRoleOut(BaseModel):
+    id: int
+    code: str
+    name: str
+    short_label: str
+    color_token: str
+    is_default: bool
+    is_spoiler: bool
+    sort_order: int
+
+    class Config:
+        from_attributes = True
+
+
 class AttachmentOut(BaseModel):
     id: uuid.UUID
+    role_id: int
+    role: Optional[AttachmentRoleOut] = None
     file_type: str
     storage_path: str
+    thumbnail_path: Optional[str] = None
     original_name: str
     title: Optional[str] = None
     file_size: int
@@ -26,6 +43,7 @@ class NoteBase(BaseModel):
     unit_code: int = Field(999)
     page_number: Optional[str] = Field(None, max_length=50)
     auxiliary_text: Optional[str] = None
+    answer_text: Optional[str] = None
     difficulty_stars: float = Field(1.0, ge=1.0, le=5.0)
     mastery_level: str = Field(..., description="CLUELESS, PARTIAL, MASTERED")
 
@@ -51,6 +69,7 @@ class NoteUpdate(BaseModel):
     unit_code: Optional[int] = None
     page_number: Optional[str] = None
     auxiliary_text: Optional[str] = None
+    answer_text: Optional[str] = None
     difficulty_stars: Optional[float] = Field(None, ge=1.0, le=5.0)
     mastery_level: Optional[str] = None
     exclude_from_review: Optional[bool] = None
@@ -87,6 +106,7 @@ class NoteOut(BaseModel):
     unit_name: Optional[str] = None
     page_number: Optional[str] = None
     auxiliary_text: Optional[str] = None
+    answer_text: Optional[str] = None
     difficulty_stars: float
     mastery_level: str
     exclude_from_review: bool

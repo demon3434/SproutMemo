@@ -1,5 +1,5 @@
 <template>
-  <div v-if="visible" class="modal-overlay" @click.self="$emit('close')">
+  <div v-if="visible" class="modal-overlay" v-on="backdropClose">
     <div class="modal-card">
       <h3 class="modal-title">选择关联的孩子账号</h3>
       <p class="modal-subtitle">从系统中勾选要与该家长账号进行关联绑定的学生。</p>
@@ -46,6 +46,7 @@
 
 <script setup>
 import { ref, computed, watch } from 'vue';
+import { useBackdropClose } from '../composables/useBackdropClose.js';
 
 const props = defineProps({
   visible: {
@@ -63,6 +64,7 @@ const props = defineProps({
 });
 
 const emit = defineEmits(['update:modelValue', 'close', 'confirm']);
+const backdropClose = useBackdropClose(() => emit('close'));
 
 const filterText = ref('');
 const tempSelectedIds = ref([]);

@@ -56,3 +56,22 @@ export function calculateCurrentSemester(enrollmentYear, semesterOffset = 0) {
 
   return `${gradeName}${termName}`;
 }
+
+/**
+ * Resolve the target child's active semester record from the cached semester list.
+ * Supports both nested `student_profile` (/auth/me) and flat fields (/parent/children).
+ */
+export function resolveChildCurrentSemester(semesters, userOrChild) {
+  if (!Array.isArray(semesters) || semesters.length === 0 || !userOrChild) {
+    return null;
+  }
+  const profile = userOrChild.student_profile || userOrChild;
+  const enrollYear = profile?.enrollment_year ?? userOrChild?.enrollment_year;
+  if (enrollYear === null || enrollYear === undefined || enrollYear === '') {
+    return null;
+  }
+  const semOffset = profile?.semester_offset ?? userOrChild?.semester_offset ?? 0;
+  const targetName = calculateCurrentSemester(Number(enrollYear), Number(semOffset) || 0);
+  return semesters.find(sem => sem.name === targetName) || null;
+}
+

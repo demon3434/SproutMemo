@@ -1,9 +1,16 @@
-import { ref, computed } from 'vue';
+import { ref, reactive, computed } from 'vue';
 import { api } from '../services/api.js';
 import { showConfirm, showAlert } from '../services/dialog.js';
 import { compressImage } from '../utils/imageCompressor.js';
+import {
+  getDefaultRoleId,
+  canSwitchAttachmentRole,
+  countNoteElements,
+  sortAttachmentsByRole,
+  partitionNoteAttachments
+} from '../composables/useAttachmentRoles.js';
 
-export function useNoteDetailMedia(props, emit, isEditMode) {
+export function useNoteDetailMedia(props, emit, isEditMode, textRefs = {}) {
   const combinedMediaList = ref([]);
   const deleteAttachmentIds = ref([]);
 
@@ -13,6 +20,25 @@ export function useNoteDetailMedia(props, emit, isEditMode) {
 
   const previewIndex = ref(null);
   const zoomScale = ref(1);
+  const revealedRoleIds = reactive({});
+  const scopedPreviewImages = ref([]);
+
+  const previewPartitions = computed(() => partitionNoteAttachments(props.note));
+
+  function toggleSpoilerGroup(roleId) {
+    revealedRoleIds[roleId] = !revealedRoleIds[roleId];
+  }
+
+  function resetPreviewSpoilers() {
+    Object.keys(revealedRoleIds).forEach(k => delete revealedRoleIds[k]);
+    scopedPreviewImages.value = [];
+  }
+
+  function openScopedPreview(imagesList, idx) {
+    scopedPreviewImages.value = imagesList || [];
+    previewIndex.value = idx;
+    zoomScale.value = 1;
+  }
 
   const images = computed(() => {
     return props.note?.attachments?.filter(a => a.file_type === 'IMAGE') || [];
@@ -69,7 +95,7 @@ export function useNoteDetailMedia(props, emit, isEditMode) {
     if (isEditMode.value) {
       return combinedMediaList.value.filter(a => a.file_type === 'IMAGE');
     }
-    return props.note?.attachments?.filter(a => a.file_type === 'IMAGE') || [];
+    return scopedPreviewImages.value;
   });
 
   function getEditImageIndex(combinedIdx) {
@@ -146,6 +172,22 @@ export function useNoteDetailMedia(props, emit, isEditMode) {
     zoomScale.value = 1;
   }
 
+  // ── 附件角色自动规范化排序 & 完整性校验 ──
+  function normalizeMediaOrder() {
+    combinedMediaList.value = sortAttachmentsByRole(combinedMediaList.value, item => item.role_id);
+  }
+
+  const attachmentRoleWarning = computed(() => {
+    if (combinedMediaList.value.length === 0) return '';
+    const counts = countNoteElements({
+      auxiliaryText: textRefs.auxiliaryText?.value || '',
+      answerText: textRefs.answerText?.value || '',
+      items: combinedMediaList.value,
+      getRoleIdFn: item => item.role_id
+    });
+    return counts.questionTotal < 1 ? '请至少填写题目正文或保留一个题目附件' : '';
+  });
+
   // ── 附件顺序调整 & 移除 ──
   function moveMediaLeft(idx) {
     if (idx === 0) return;
@@ -154,6 +196,7 @@ export function useNoteDetailMedia(props, emit, isEditMode) {
     list[idx] = list[idx - 1];
     list[idx - 1] = temp;
     combinedMediaList.value = list;
+    normalizeMediaOrder();
   }
 
   function moveMediaRight(idx) {
@@ -163,6 +206,7 @@ export function useNoteDetailMedia(props, emit, isEditMode) {
     list[idx] = list[idx + 1];
     list[idx + 1] = temp;
     combinedMediaList.value = list;
+    normalizeMediaOrder();
   }
 
   async function removeMedia(idx) {
@@ -210,6 +254,7 @@ export function useNoteDetailMedia(props, emit, isEditMode) {
     list.splice(dragIndex.value, 1);
     list.splice(index, 0, draggedItem);
     combinedMediaList.value = list;
+    normalizeMediaOrder();
     dragIndex.value = null;
     dragOverIndex.value = null;
   }
@@ -217,6 +262,24 @@ export function useNoteDetailMedia(props, emit, isEditMode) {
   function handleDragEnd() {
     dragIndex.value = null;
     dragOverIndex.value = null;
+  }
+
+  function cycleMediaRole(idx) {
+    const item = combinedMediaList.value[idx];
+    if (!item) return;
+    const check = canSwitchAttachmentRole({
+      index: idx,
+      auxiliaryText: textRefs.auxiliaryText?.value || '',
+      answerText: textRefs.answerText?.value || '',
+      items: combinedMediaList.value,
+      getRoleIdFn: mediaItem => mediaItem.role_id
+    });
+    if (!check.allowed) {
+      showAlert(check.reason);
+      return;
+    }
+    item.role_id = check.nextRoleId;
+    normalizeMediaOrder();
   }
 
   async function handleEditFileChange(event) {
@@ -238,6 +301,7 @@ export function useNoteDetailMedia(props, emit, isEditMode) {
           blobUrl: URL.createObjectURL(compressedFile),
           original_name: file.name,
           title: '',
+          role_id: getDefaultRoleId(),
           rotation: 0
         });
       } catch (err) {
@@ -249,16 +313,26 @@ export function useNoteDetailMedia(props, emit, isEditMode) {
           blobUrl: URL.createObjectURL(file),
           original_name: file.name,
           title: '',
+          role_id: getDefaultRoleId(),
           rotation: 0
         });
       }
     }
+    normalizeMediaOrder();
     event.target.value = '';
   }
 
   return {
     combinedMediaList,
     deleteAttachmentIds,
+    cycleMediaRole,
+    normalizeMediaOrder,
+    attachmentRoleWarning,
+    revealedRoleIds,
+    previewPartitions,
+    toggleSpoilerGroup,
+    resetPreviewSpoilers,
+    openScopedPreview,
     dragIndex,
     dragOverIndex,
     isInputActive,

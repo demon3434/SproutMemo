@@ -1,5 +1,5 @@
 <template>
-  <div style="display: flex; flex-direction: column; gap: 20px; height: calc(100vh - 120px);">
+  <div class="semesters-page">
     
     <!-- Top Action Panel -->
     <div style="background-color: var(--bg-card); padding: 16px 24px; border-radius: var(--radius-md); border: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 16px;">
@@ -31,7 +31,7 @@
     </div>
 
     <!-- Kanban Board Layout -->
-    <div class="stages-board" style="display: flex; gap: 20px; overflow-x: auto; flex: 1; align-items: flex-start; padding-bottom: 8px;">
+    <div class="stages-board" style="display: flex; gap: 20px; overflow-x: auto; flex: 1; min-height: 0; align-items: flex-start; padding-bottom: 8px;">
       <div v-if="stagesList.length === 0" style="color: var(--text-muted); text-align: center; width: 100%; padding: 48px;">
         暂无阶段目录数据，请先创建学习阶段。
       </div>
@@ -63,7 +63,7 @@
         </div>
 
         <!-- Column Body -->
-        <div class="column-body" style="padding: 16px; overflow-y: auto; flex: 1; display: flex; flex-direction: column; gap: 10px;">
+        <div class="column-body" style="padding: 16px; overflow-y: auto; flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px;">
           <div v-if="getSemestersByStage(stage.id).length === 0" style="color: var(--text-muted); font-size: 13px; text-align: center; padding: 32px 0;">
             暂无学期
           </div>
@@ -311,6 +311,14 @@ onMounted(() => {
 </script>
 
 <style scoped>
+.semesters-page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  height: var(--viewport-content-height);
+  min-height: 360px;
+}
+
 .btn-arrow {
   background: transparent;
   border: 1px solid var(--border);

@@ -6,12 +6,25 @@
         <div class="form-main-content">
           <!-- 题目正文 -->
           <div class="form-group">
-            <label class="form-label font-bold" style="font-size: 14px; color: var(--text-main); text-transform: none;">题目详情与笔记解析</label>
+            <label class="form-label font-bold" style="font-size: 14px; color: var(--text-main); text-transform: none;">题目正文</label>
             <textarea
               v-model="auxiliaryText"
-              class="form-control locked-textarea"
-              rows="12"
-              placeholder="在此键入题目正文、解析过程、解题思路或需要注意的陷阱..."
+              class="form-control locked-textarea split-textarea-question"
+              rows="7"
+              placeholder="在此键入题目正文、题干条件或需要注意的陷阱..."
+            ></textarea>
+          </div>
+
+          <!-- 答案与解析 -->
+          <div class="form-group">
+            <label class="form-label font-bold answer-field-label" style="font-size: 14px; text-transform: none;">
+              <span class="answer-dot"></span> 答案与解析（复习时默认折叠防剧透）
+            </label>
+            <textarea
+              v-model="answerText"
+              class="form-control locked-textarea split-textarea-answer"
+              rows="5"
+              placeholder="在此键入参考答案、解题步骤或考点总结（文字或答案图片二选一必填）..."
             ></textarea>
           </div>
 
@@ -21,7 +34,12 @@
               题目与解答图片 (最多 9 张)
               <span class="hint-label" v-if="uploadFiles.length > 0">（已添加 {{ uploadFiles.length }} 张图片）</span>
             </label>
-            
+
+            <div v-if="attachmentRoleWarning" class="role-integrity-warning">
+              <AppIcon name="lock" :size="15" />
+              <span>{{ attachmentRoleWarning }}</span>
+            </div>
+
             <div class="image-uploader-grid">
               <!-- 已经选择的图片预览 -->
               <div
@@ -40,6 +58,14 @@
               >
                 <div class="preview-card" @click="openPreview(idx)" style="cursor: pointer;">
                   <img :src="img" alt="preview" :style="{ transform: `rotate(${(imageRotations[idx] || 0)}deg)` }" />
+                  <div class="role-pill-corner" @click.stop>
+                    <AttachmentRolePill
+                      :role="getRoleById(imageRoleIds[idx])"
+                      :interactive="attachmentRoles.length > 0"
+                      :compact="true"
+                      @cycle="cycleImageRole(idx)"
+                    />
+                  </div>
                   <button type="button" class="rotate-card-btn" @click.stop="rotateImageAt(idx, 90)" title="顺时针旋转 90°">
                     <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
                       <rect x="3" y="8" width="12" height="13" rx="2" />
@@ -322,6 +348,7 @@ import { useNoteCreate } from './useNoteCreate.js';
 import ImageLightbox from '../components/ImageLightbox.vue';
 import AppIcon from '../components/AppIcon.vue';
 import StationerySelect from '../components/StationerySelect.vue';
+import AttachmentRolePill from '../components/AttachmentRolePill.vue';
 
 const hoverStars = ref(0);
 
@@ -349,9 +376,15 @@ const {
   difficultyStars,
   isInReviewPool,
   auxiliaryText,
+  answerText,
+  attachmentRoles,
+  getRoleById,
+  attachmentRoleWarning,
   uploadFiles,
   previewUrls,
   imageTitles,
+  imageRoleIds,
+  cycleImageRole,
   submitting,
   submitError,
   sourceType,

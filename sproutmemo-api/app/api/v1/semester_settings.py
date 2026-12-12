@@ -3,7 +3,7 @@ from datetime import datetime
 from typing import Literal
 from pydantic import BaseModel
 from fastapi import APIRouter, Depends
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 import sqlalchemy as sa
 
 from app.db.session import get_db
@@ -142,12 +142,12 @@ def list_semester_subjects(
     if only_active:
         query = query.filter(SemesterSubject.is_active == True)
 
-    # Sort by the mapping's own sort_order
-    assocs = query.order_by(SemesterSubject.sort_order).all()
+    # Sort by the mapping's own sort_order with eager-loaded Subject
+    assocs = query.options(joinedload(SemesterSubject.subject)).order_by(SemesterSubject.sort_order).all()
 
     items = []
     for assoc in assocs:
-        subject = db.query(Subject).filter(Subject.id == assoc.subject_id).first()
+        subject = assoc.subject
         if only_active and subject and not subject.is_active:
             continue
 

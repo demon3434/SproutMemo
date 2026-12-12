@@ -37,7 +37,7 @@
             <AppIcon name="settings" :size="15" />
             <span>筛选条件</span>
             <span v-if="activeFilterCount > 0" class="filter-count-badge">{{ activeFilterCount }}</span>
-            <AppIcon :name="isFilterExpanded ? 'chevron-down' : 'chevron-down'" :size="13" />
+            <AppIcon :name="isFilterExpanded ? 'chevron-up' : 'chevron-down'" :size="13" />
           </button>
 
           <!-- 绝对定位的悬浮卡片 -->
@@ -273,6 +273,7 @@ import { useNoteList } from './useNoteList.js';
 
 const {
   currentUser,
+  activeChildId,
   isFilterExpanded,
   activeStages,
   subjects,

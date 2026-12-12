@@ -1,8 +1,6 @@
 package com.sproutmemo.android.ui.review
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -13,25 +11,27 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
 import com.sproutmemo.android.data.remote.ApiClient
+import com.sproutmemo.android.data.remote.SessionMetadataRepository
+import com.sproutmemo.android.data.remote.model.AttachmentRoleDto
 import com.sproutmemo.android.data.remote.model.NoteDto
 import com.sproutmemo.android.ui.components.NoteImageLightboxDialog
 import com.sproutmemo.android.ui.components.StarRatingStickerBar
 import com.sproutmemo.android.ui.components.StationeryCard
 import com.sproutmemo.android.ui.components.StationeryIcon
 import com.sproutmemo.android.ui.components.StationeryLinedNoteBox
+import com.sproutmemo.android.ui.components.VideoPlayerDialog
 import com.sproutmemo.android.ui.components.gridPaper
-import com.sproutmemo.android.ui.note.AudioPlayerWidget
-import com.sproutmemo.android.ui.note.VideoPlayerWidget
-import com.sproutmemo.android.ui.note.ImageAttachmentsSection
+import com.sproutmemo.android.ui.components.partitionNoteByRole
 import com.sproutmemo.android.ui.theme.LocalAppColors
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -44,13 +44,17 @@ fun NotePreviewScreen(
     val context = LocalContext.current
     val colors = LocalAppColors.current
     var note by remember { mutableStateOf<NoteDto?>(null) }
+    var attachmentRoles by remember { mutableStateOf<List<AttachmentRoleDto>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(noteId) {
         loading = true
         try {
-            val res = ApiClient.getService(context).getNoteDetail(noteId)
+            val service = ApiClient.getService(context)
+            attachmentRoles = SessionMetadataRepository.getAttachmentRoles(service) ?: emptyList()
+
+            val res = service.getNoteDetail(noteId)
             if (res.isSuccessful && res.body()?.code == 200) {
                 note = res.body()?.data
             } else {
@@ -100,25 +104,33 @@ fun NotePreviewScreen(
                     modifier = Modifier.align(Alignment.Center)
                 )
             } else note?.let { currentNote ->
-                val imageAttachments = remember(currentNote.id, currentNote.attachments) {
-                    currentNote.attachments.filter { it.file_type?.equals("IMAGE", ignoreCase = true) == true }
+                val partitioned = remember(currentNote.id, currentNote.attachments, currentNote.answer_text, attachmentRoles) {
+                    partitionNoteByRole(currentNote, attachmentRoles)
                 }
-                val audioAttachments = remember(currentNote.id, currentNote.attachments) {
-                    currentNote.attachments.filter { it.file_type?.equals("AUDIO", ignoreCase = true) == true }
-                }
-                val videoAttachments = remember(currentNote.id, currentNote.attachments) {
-                    currentNote.attachments.filter { it.file_type?.equals("VIDEO", ignoreCase = true) == true }
-                }
-                val imageUrls = remember(currentNote.id, currentNote.attachments) {
-                    imageAttachments.map { ApiClient.getFullAttachmentUrl(context, it.storage_path) }
-                }
+                val revealedRoleIds = remember(currentNote.id) { mutableStateMapOf<Int, Boolean>() }
+                val scrollState = rememberScrollState()
+                val coroutineScope = rememberCoroutineScope()
+                val collapseScrollMarginPx = with(LocalDensity.current) { 24.dp.roundToPx() }
+                var viewportHeightPx by remember { mutableIntStateOf(0) }
+                val envelopeBounds = remember(currentNote.id) { mutableStateMapOf<Int, EnvelopeVerticalBounds>() }
+                LaunchedEffect(currentNote.id) { scrollState.scrollTo(0) }
+                val floatingCollapseState by rememberFloatingCollapseState(
+                    spoilerGroups = partitioned.spoilerGroups,
+                    revealedRoleIds = revealedRoleIds,
+                    envelopeBounds = envelopeBounds,
+                    scrollState = scrollState,
+                    viewportHeightPx = viewportHeightPx
+                )
 
                 var showLightbox by remember { mutableStateOf(false) }
                 var lightboxUrls by remember { mutableStateOf<List<String>>(emptyList()) }
+                var lightboxAttachmentIds by remember { mutableStateOf<List<String>>(emptyList()) }
                 var lightboxIndex by remember { mutableStateOf(0) }
+                var activeVideoUrl by remember { mutableStateOf<String?>(null) }
 
-                val onOpenLightbox = { urls: List<String>, index: Int ->
+                val onOpenScopedImages: (List<String>, List<String>, Int) -> Unit = { urls, ids, index ->
                     lightboxUrls = urls
+                    lightboxAttachmentIds = ids
                     lightboxIndex = index
                     showLightbox = true
                 }
@@ -127,7 +139,8 @@ fun NotePreviewScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(16.dp)
-                        .verticalScroll(rememberScrollState()),
+                        .onSizeChanged { viewportHeightPx = it.height }
+                        .verticalScroll(scrollState),
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
                     // Header Card
@@ -246,7 +259,7 @@ fun NotePreviewScreen(
                                 .padding(16.dp)
                         ) {
                             Text(
-                                text = "题目与解析",
+                                text = "题目正文",
                                 fontSize = 14.5.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = colors.neonBlue
@@ -256,59 +269,81 @@ fun NotePreviewScreen(
                         }
                     }
 
-                    // Attachments Section
-                    if (imageAttachments.isNotEmpty() || audioAttachments.isNotEmpty() || videoAttachments.isNotEmpty()) {
-                        Text(
-                            text = "附件列表",
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = colors.textPrimary,
-                            modifier = Modifier.padding(top = 8.dp)
-                        )
-
-                        // Images
-                        if (imageAttachments.isNotEmpty()) {
-                            DetailSection("图片附件 (${imageAttachments.size})", colors.neonBlue) {
-                                ImageAttachmentsSection(imageAttachments, imageUrls, onOpenLightbox)
-                            }
-                        }
-
-                        // Audios
-                        if (audioAttachments.isNotEmpty()) {
-                            DetailSection("音频附件 (${audioAttachments.size})", colors.neonBlue) {
-                                audioAttachments.forEach { attach ->
-                                    AudioPlayerWidget(
-                                        url = ApiClient.getFullAttachmentUrl(context, attach.storage_path),
-                                        title = attach.title ?: attach.original_name,
-                                        fileSize = attach.file_size
-                                    )
-                                }
-                            }
-                        }
-
-                        // Videos
-                        if (videoAttachments.isNotEmpty()) {
-                            DetailSection("视频附件 (${videoAttachments.size})", colors.neonBlue) {
-                                videoAttachments.forEach { attach ->
-                                    VideoPlayerWidget(
-                                        url = ApiClient.getFullAttachmentUrl(context, attach.storage_path),
-                                        title = attach.title ?: attach.original_name,
-                                        fileSize = attach.file_size
-                                    )
-                                }
-                            }
+                    if (partitioned.nonSpoilerAttachments.isNotEmpty()) {
+                        DetailSection("题目多媒体附件 (${partitioned.nonSpoilerAttachments.size})", colors.neonBlue) {
+                            ReviewMediaSection(
+                                attachments = partitioned.nonSpoilerAttachments,
+                                roles = attachmentRoles,
+                                showRoleBadge = partitioned.spoilerGroups.isNotEmpty(),
+                                imageHeight = 240.dp,
+                                videoHeight = 160.dp,
+                                onOpenScopedImages = onOpenScopedImages,
+                                onOpenVideo = { activeVideoUrl = it }
+                            )
                         }
                     }
+
+                    partitioned.spoilerGroups.forEach { group ->
+                        val isRevealed = revealedRoleIds[group.role.id] == true
+                        ReviewAnswerEnvelope(
+                            group = group,
+                            allRoles = attachmentRoles,
+                            expanded = isRevealed,
+                            imageHeight = 240.dp,
+                            videoHeight = 160.dp,
+                            onToggle = { revealedRoleIds[group.role.id] = !isRevealed },
+                            onCollapseFromBottom = {
+                                collapseEnvelopesWithSmoothScroll(
+                                    roleIdsToCollapse = listOf(group.role.id),
+                                    revealedRoleIds = revealedRoleIds,
+                                    envelopeBounds = envelopeBounds,
+                                    scrollState = scrollState,
+                                    coroutineScope = coroutineScope,
+                                    topMarginPx = collapseScrollMarginPx
+                                )
+                            },
+                            onOpenScopedImages = onOpenScopedImages,
+                            onOpenVideo = { activeVideoUrl = it },
+                            modifier = Modifier.onGloballyPositioned { coords ->
+                                val top = coords.positionInParent().y.toInt()
+                                envelopeBounds[group.role.id] = EnvelopeVerticalBounds(top, top + coords.size.height)
+                            }
+                        )
+                    }
                 }
+
+                FloatingAnswerCollapsePill(
+                    state = floatingCollapseState,
+                    onClick = { target ->
+                        collapseEnvelopesWithSmoothScroll(
+                            roleIdsToCollapse = target.expandedGroupIds,
+                            revealedRoleIds = revealedRoleIds,
+                            envelopeBounds = envelopeBounds,
+                            scrollState = scrollState,
+                            coroutineScope = coroutineScope,
+                            topMarginPx = collapseScrollMarginPx
+                        )
+                    },
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 16.dp, bottom = 16.dp)
+                )
 
                 if (showLightbox && lightboxUrls.isNotEmpty()) {
                     NoteImageLightboxDialog(
                         imageUrls = lightboxUrls,
                         initialIndex = lightboxIndex,
                         noteId = currentNote.id,
-                        attachmentIds = imageAttachments.map { it.id },
+                        attachmentIds = lightboxAttachmentIds,
                         onNoteUpdated = { updated -> note = updated },
                         onDismiss = { showLightbox = false }
+                    )
+                }
+
+                activeVideoUrl?.let { url ->
+                    VideoPlayerDialog(
+                        videoUrl = url,
+                        onDismiss = { activeVideoUrl = null }
                     )
                 }
             }

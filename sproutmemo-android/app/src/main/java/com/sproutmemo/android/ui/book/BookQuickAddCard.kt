@@ -10,6 +10,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.sproutmemo.android.ui.components.SproutOutlinedTextField
 import com.sproutmemo.android.ui.components.StationeryCard
 import com.sproutmemo.android.ui.components.StationeryIcon
 import com.sproutmemo.android.ui.theme.LocalAppColors
@@ -40,7 +41,7 @@ fun BookQuickAddCard(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                OutlinedTextField(
+                SproutOutlinedTextField(
                     value = bookName,
                     onValueChange = onBookNameChange,
                     placeholder = { Text("习题册完整名称，如：《数学口算题卡》", fontSize = 13.5.sp) },

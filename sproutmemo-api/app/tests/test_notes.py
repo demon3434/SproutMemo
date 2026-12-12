@@ -3,7 +3,7 @@ import pytest
 import uuid
 from datetime import datetime, timezone
 from app.models.user import User, Student
-from app.models.note import Note, Attachment
+from app.models.note import Note, Attachment, AttachmentRole
 from app.models.system import Semester, Subject, SemesterSubject, QuestionSource
 from app.core.security import get_password_hash
 
@@ -70,6 +70,7 @@ def test_notes_crud_and_concurrency(client, db, auth_headers):
         "unit_name": "第一单元",
         "page_number": "第12页",
         "auxiliary_text": "<p>求 x 的值</p>",
+        "answer_text": "x = 2",
         "difficulty_stars": 3.5,
         "mastery_level": "PARTIAL",
         "exclude_from_review": "false",
@@ -232,3 +233,226 @@ def test_notes_crud_and_concurrency(client, db, auth_headers):
     # Verify indeed soft deleted (not visible in list)
     response_list_empty = client.get("/api/v1/notes", headers=auth_headers["student"])
     assert len(response_list_empty.json()["data"]["items"]) == 0
+
+
+def test_attachment_roles_and_answer_separation(client, db, auth_headers):
+    import json
+
+    # 1. Fetch active attachment roles catalog
+    roles_res = client.get("/api/v1/notes/attachment-roles", headers=auth_headers["student"])
+    assert roles_res.status_code == 200
+    roles = roles_res.json()["data"]["items"]
+    assert len(roles) >= 2
+    assert [r["sort_order"] for r in roles] == sorted(r["sort_order"] for r in roles)
+    default_role = next(r for r in roles if r["is_default"] is True)
+    spoiler_role = next(r for r in roles if r["is_spoiler"] is True)
+
+    # Insert an inactive role to verify filtering and rejection
+    inactive_role = AttachmentRole(
+        id=99,
+        code="INACTIVE_TEST",
+        name="停用角色",
+        short_label="停",
+        color_token="muted",
+        is_default=False,
+        is_spoiler=False,
+        sort_order=99,
+        is_active=False,
+    )
+    db.add(inactive_role)
+    db.commit()
+
+    roles_res_2 = client.get("/api/v1/notes/attachment-roles", headers=auth_headers["student"])
+    assert all(r["id"] != 99 for r in roles_res_2.json()["data"]["items"])
+
+    # 2. Create note with answer_text + explicit mixed roles + omitted role (uses default)
+    img_q = io.BytesIO(b"question image")
+    img_q.name = "q.png"
+    img_a = io.BytesIO(b"answer image")
+    img_a.name = "a.png"
+    aud_a = io.BytesIO(b"answer audio")
+    aud_a.name = "a.mp3"
+    vid_a = io.BytesIO(b"answer video")
+    vid_a.name = "a.mp4"
+
+    create_res = client.post(
+        "/api/v1/notes",
+        data={
+            "semester_id": str(auth_headers["semester_id"]),
+            "subject_id": str(auth_headers["subject_id"]),
+            "source_paper_name": "题答分离测试卷",
+            "auxiliary_text": "计算 1 + 1 = ?",
+            "answer_text": "答案是 2。",
+            "difficulty_stars": "3.0",
+            "mastery_level": "PARTIAL",
+            # First image omits explicit role? Form list passes positional entries; test explicit mixed list:
+            "image_role_ids": [str(default_role["id"]), str(spoiler_role["id"])],
+            "audio_role_ids": [str(spoiler_role["id"])],
+            "video_role_ids": [str(spoiler_role["id"])],
+        },
+        files=[
+            ("images", (img_q.name, img_q, "image/png")),
+            ("images", (img_a.name, img_a, "image/png")),
+            ("audios", (aud_a.name, aud_a, "audio/mpeg")),
+            ("videos", (vid_a.name, vid_a, "video/mp4")),
+        ],
+        headers=auth_headers["student"],
+    )
+    assert create_res.status_code == 200
+    note_data = create_res.json()["data"]
+    assert note_data["auxiliary_text"] == "计算 1 + 1 = ?"
+    assert note_data["answer_text"] == "答案是 2。"
+    assert len(note_data["attachments"]) == 4
+
+    att_q_img, att_a_img, att_a_aud, att_a_vid = note_data["attachments"]
+    assert att_q_img["role_id"] == default_role["id"]
+    assert att_q_img["role"]["is_spoiler"] is False
+    assert att_a_img["role_id"] == spoiler_role["id"]
+    assert att_a_img["role"]["is_spoiler"] is True
+    assert att_a_aud["role_id"] == spoiler_role["id"]
+    assert att_a_vid["role_id"] == spoiler_role["id"]
+
+    # 3. Create note omitting *_role_ids completely -> falls back to DB default role
+    img_default = io.BytesIO(b"default role img")
+    img_default.name = "def.png"
+    default_res = client.post(
+        "/api/v1/notes",
+        data={
+            "semester_id": str(auth_headers["semester_id"]),
+            "subject_id": str(auth_headers["subject_id"]),
+            "source_paper_name": "默认角色测试",
+            "answer_text": "默认角色测试答案",
+            "mastery_level": "CLUELESS",
+        },
+        files=[("images", (img_default.name, img_default, "image/png"))],
+        headers=auth_headers["student"],
+    )
+    assert default_res.status_code == 200
+    assert default_res.json()["data"]["attachments"][0]["role_id"] == default_role["id"]
+
+    # 4. Update attachment role via attachment_metadata and clear answer_text
+    meta_json = json.dumps([
+        {"id": att_q_img["id"], "role_id": spoiler_role["id"], "sort_order": 0},
+        {"id": att_a_aud["id"], "role_id": default_role["id"], "sort_order": 1},
+    ])
+    update_res = client.put(
+        f"/api/v1/notes/{note_data['id']}",
+        data={
+            "answer_text": "",
+            "attachment_metadata": meta_json,
+            "sync_base_time": note_data["updated_at"],
+        },
+        headers=auth_headers["student"],
+    )
+    assert update_res.status_code == 200
+    updated_data = update_res.json()["data"]
+    assert updated_data["answer_text"] is None
+    by_id = {a["id"]: a for a in updated_data["attachments"]}
+    assert by_id[att_q_img["id"]]["role_id"] == spoiler_role["id"]
+    assert by_id[att_a_aud["id"]]["role_id"] == default_role["id"]
+
+    # 5. Invalid and inactive role_id rejected with HTTP 400
+    bad_img = io.BytesIO(b"bad")
+    bad_img.name = "bad.png"
+    bad_create = client.post(
+        "/api/v1/notes",
+        data={
+            "semester_id": str(auth_headers["semester_id"]),
+            "subject_id": str(auth_headers["subject_id"]),
+            "source_paper_name": "非法角色测试",
+            "mastery_level": "CLUELESS",
+            "image_role_ids": ["9999"],
+        },
+        files=[("images", (bad_img.name, bad_img, "image/png"))],
+        headers=auth_headers["student"],
+    )
+    assert bad_create.status_code == 400
+
+    inactive_update = client.put(
+        f"/api/v1/notes/{note_data['id']}",
+        data={
+            "attachment_metadata": json.dumps([{"id": att_q_img["id"], "role_id": 99}]),
+            "sync_base_time": updated_data["updated_at"],
+        },
+        headers=auth_headers["student"],
+    )
+    assert inactive_update.status_code == 400
+
+
+def test_attachment_auto_ordering_and_role_integrity(client, db, auth_headers):
+    import json, os
+    from app.core.config import settings
+
+    roles = client.get("/api/v1/notes/attachment-roles", headers=auth_headers["student"]).json()["data"]["items"]
+    default_role = next(r for r in roles if r["is_default"] is True)
+    spoiler_role = next(r for r in roles if r["is_spoiler"] is True)
+    base = {"semester_id": str(auth_headers["semester_id"]), "subject_id": str(auth_headers["subject_id"]), "mastery_level": "CLUELESS"}
+    _f = lambda name, mime="image/png": (name, io.BytesIO(b"x"), mime)
+
+    # 1. Pure-text note with 0 attachments is allowed (Scheme A)
+    text_res = client.post("/api/v1/notes", data={**base, "source_paper_name": "纯文字", "auxiliary_text": "q?", "answer_text": "a"}, headers=auth_headers["student"])
+    assert text_res.status_code == 200 and len(text_res.json()["data"]["attachments"]) == 0
+
+    # 2. Cross-media note (spoiler image + non-spoiler audio) orders question audio first
+    cross_res = client.post(
+        "/api/v1/notes",
+        data={**base, "source_paper_name": "跨媒体", "image_role_ids": [str(spoiler_role["id"])], "audio_role_ids": [str(default_role["id"])]},
+        files=[("images", _f("ans.png")), ("audios", _f("q.mp3", "audio/mpeg"))],
+        headers=auth_headers["student"],
+    )
+    assert cross_res.status_code == 200
+    assert [a["original_name"] for a in cross_res.json()["data"]["attachments"]] == ["q.mp3", "ans.png"]
+    assert [a["sort_order"] for a in cross_res.json()["data"]["attachments"]] == [0, 1]
+
+    # 3. Create [img1(题), img2(答), img3(题)] auto-normalizes to [img1, img3, img2]
+    order_res = client.post(
+        "/api/v1/notes",
+        data={**base, "source_paper_name": "创建排序", "image_role_ids": [str(default_role["id"]), str(spoiler_role["id"]), str(default_role["id"])]},
+        files=[("images", _f("img1.png")), ("images", _f("img2.png")), ("images", _f("img3.png"))],
+        headers=auth_headers["student"],
+    )
+    assert order_res.status_code == 200
+    assert [a["original_name"] for a in order_res.json()["data"]["attachments"]] == ["img1.png", "img3.png", "img2.png"]
+    assert [a["sort_order"] for a in order_res.json()["data"]["attachments"]] == [0, 1, 2]
+
+    # 4. Update middle item of [a1(题), a2(题), a3(题)] to answer -> [a1, a3, a2]
+    all_q = client.post(
+        "/api/v1/notes", data={**base, "source_paper_name": "编辑重排", "answer_text": "参考答案"},
+        files=[("images", _f("a1.png")), ("images", _f("a2.png")), ("images", _f("a3.png"))], headers=auth_headers["student"],
+    ).json()["data"]
+    a1, a2, a3 = all_q["attachments"]
+    reord_res = client.put(
+        f"/api/v1/notes/{all_q['id']}",
+        data={
+            "attachment_metadata": json.dumps([
+                {"id": a1["id"], "role_id": default_role["id"], "sort_order": 0},
+                {"id": a2["id"], "role_id": spoiler_role["id"], "sort_order": 1},
+                {"id": a3["id"], "role_id": default_role["id"], "sort_order": 2},
+            ]),
+            "sync_base_time": all_q["updated_at"],
+        },
+        headers=auth_headers["student"],
+    )
+    assert reord_res.status_code == 200
+    reord_data = reord_res.json()["data"]
+    assert [a["original_name"] for a in reord_data["attachments"]] == ["a1.png", "a3.png", "a2.png"]
+    assert [a["sort_order"] for a in reord_data["attachments"]] == [0, 1, 2]
+
+    # 5. Create spoiler-only blocked; 6. Delete last question blocked + disk intact; 7. Switch last question blocked
+    assert client.post(
+        "/api/v1/notes", data={**base, "source_paper_name": "仅答案", "image_role_ids": [str(spoiler_role["id"])]},
+        files=[("images", _f("only_ans.png"))], headers=auth_headers["student"],
+    ).status_code == 400
+    assert client.put(
+        f"/api/v1/notes/{reord_data['id']}", data={"delete_attachment_ids": [a1["id"], a3["id"]], "sync_base_time": reord_data["updated_at"]},
+        headers=auth_headers["student"],
+    ).status_code == 400
+    assert os.path.exists(os.path.join(settings.UPLOAD_DIR, a1["storage_path"]))
+    detail_after = client.get(f"/api/v1/notes/{reord_data['id']}", headers=auth_headers["student"]).json()["data"]
+    assert len(detail_after["attachments"]) == 3
+    assert client.put(
+        f"/api/v1/notes/{reord_data['id']}",
+        data={"attachment_metadata": json.dumps([{"id": a1["id"], "role_id": spoiler_role["id"]}, {"id": a3["id"], "role_id": spoiler_role["id"]}]), "sync_base_time": detail_after["updated_at"]},
+        headers=auth_headers["student"],
+    ).status_code == 400
+

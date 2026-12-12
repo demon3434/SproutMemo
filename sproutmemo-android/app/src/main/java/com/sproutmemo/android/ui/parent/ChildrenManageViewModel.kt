@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.sproutmemo.android.data.remote.ApiClient
+import com.sproutmemo.android.data.remote.SessionMetadataRepository
 import com.sproutmemo.android.data.remote.model.UserDto
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -25,9 +26,8 @@ class ChildrenManageViewModel(application: Application) : AndroidViewModel(appli
         viewModelScope.launch {
             loading.value = true
             try {
-                val res = apiService.getBoundChildren()
-                if (res.isSuccessful && res.body()?.code == 200) {
-                    children.value = res.body()?.data?.items ?: emptyList()
+                SessionMetadataRepository.getBoundChildren(apiService)?.let {
+                    children.value = it
                 }
             } catch (e: Exception) {
                 e.printStackTrace()
@@ -43,6 +43,7 @@ class ChildrenManageViewModel(application: Application) : AndroidViewModel(appli
             try {
                 val res = apiService.updateSemesterOffset(childId, mapOf("semester_offset" to newOffset))
                 if (res.isSuccessful && res.body()?.code == 200) {
+                    SessionMetadataRepository.invalidateBoundChildren()
                     fetchChildren()
                 }
             } catch (e: Exception) {

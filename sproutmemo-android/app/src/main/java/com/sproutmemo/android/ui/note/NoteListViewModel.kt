@@ -1,25 +1,64 @@
 package com.sproutmemo.android.ui.note
 
 import android.app.Application
+import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.sproutmemo.android.data.remote.ApiClient
+import com.sproutmemo.android.data.remote.DiagnosticLogger
+import com.sproutmemo.android.data.remote.SessionMetadataRepository
 import com.sproutmemo.android.data.remote.model.*
+import com.sproutmemo.android.data.sync.DeleteNoteOutboxPayload
+import com.sproutmemo.android.data.sync.GraceEnqueueResult
+import com.sproutmemo.android.data.sync.NoteSyncManager
+import com.sproutmemo.android.data.sync.OptimisticNoteOverlay
+import com.sproutmemo.android.data.sync.OutboxOperationType
+import com.sproutmemo.android.data.sync.OutboxPayloadCodec
+import com.sproutmemo.android.data.sync.OutboxTask
+import com.sproutmemo.android.data.sync.PatchNoteFieldsOutboxPayload
+import com.sproutmemo.android.ui.components.SproutToastController
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import okhttp3.MediaType.Companion.toMediaTypeOrNull
-import okhttp3.RequestBody.Companion.toRequestBody
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
+
+internal fun resolveFilterInitKey(role: String, activeChildId: String?): String =
+    if (role == "STUDENT") "STUDENT:SELF" else "PARENT:${activeChildId ?: "NONE"}"
 
 class NoteListViewModel(application: Application) : AndroidViewModel(application) {
 
     private val apiService = ApiClient.getService(application)
+    private val tokenManager = ApiClient.getTokenManager(application)
 
-    val notes = MutableStateFlow<List<NoteDto>>(emptyList())
+    private val serverNotes = MutableStateFlow<List<NoteDto>>(emptyList())
+    val notes: StateFlow<List<NoteDto>> = combine(
+        serverNotes,
+        NoteSyncManager.pendingDeletedNoteIdsFlow,
+        NoteSyncManager.optimisticPatchesFlow
+    ) { list, deletedIds, overlays ->
+        list.filterNot { it.id in deletedIds }.map { note -> applyOverlay(note, overlays[note.id]) }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
     val loading = MutableStateFlow(false)
+    val isRefreshing = MutableStateFlow(false)
     val page = MutableStateFlow(1)
     val totalPages = MutableStateFlow(1)
     val totalItems = MutableStateFlow(0)
+    val scrollResetSeq = MutableStateFlow(0L)
+
+    private val fetchSeq = AtomicLong(0L)
+    private var fetchJob: Job? = null
+    private var subjectLoadJob: Job? = null
+    private var screenEnterJob: Job? = null
+    private var lastInitializedFilterKey: String? = null
 
     val searchQuery = MutableStateFlow("")
     val selectedSubjectId = MutableStateFlow("")
@@ -36,34 +75,89 @@ class NoteListViewModel(application: Application) : AndroidViewModel(application
     val semesters = MutableStateFlow<List<SemesterDto>>(emptyList())
     val subjects = MutableStateFlow<List<SemesterSubjectMappingDto>>(emptyList())
     val systemUnits = MutableStateFlow<List<UnitDto>>(emptyList())
+    val attachmentRoles = MutableStateFlow<List<AttachmentRoleDto>>(emptyList())
     val selectedNoteDetail = MutableStateFlow<NoteDto?>(null)
+    val effectiveSelectedNoteDetail: StateFlow<NoteDto?> = combine(
+        selectedNoteDetail,
+        NoteSyncManager.pendingDeletedNoteIdsFlow,
+        NoteSyncManager.optimisticPatchesFlow
+    ) { detail, deletedIds, overlays ->
+        if (detail == null || detail.id in deletedIds) null else applyOverlay(detail, overlays[detail.id])
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     init {
-        loadMetadata()
+        viewModelScope.launch {
+            NoteSyncManager.syncCompletedEvents.collect { evt ->
+                when (evt.operationType) {
+                    OutboxOperationType.CREATE_NOTE -> fetchNotes(resetPage = false)
+                    OutboxOperationType.DELETE_NOTE -> {
+                        val delId = evt.deletedNoteId ?: evt.noteId
+                        serverNotes.value = serverNotes.value.filterNot { it.id == delId }
+                        if (selectedNoteDetail.value?.id == delId) selectedNoteDetail.value = null
+                    }
+                    OutboxOperationType.UPDATE_NOTE,
+                    OutboxOperationType.PATCH_NOTE_FIELDS,
+                    OutboxOperationType.ROTATE_ATTACHMENT -> {
+                        evt.serverNote?.let { applyUpdatedNote(it) }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun applyOverlay(note: NoteDto, overlay: OptimisticNoteOverlay?): NoteDto {
+        if (overlay == null) return note
+        return note.copy(
+            difficulty_stars = overlay.difficultyStars ?: note.difficulty_stars,
+            mastery_level = overlay.masteryLevel ?: note.mastery_level,
+            exclude_from_review = overlay.excludeFromReview ?: note.exclude_from_review
+        )
     }
 
     fun loadMetadata() {
-        viewModelScope.launch {
-            try {
-                val stageRes = apiService.getStages()
-                if (stageRes.isSuccessful && stageRes.body()?.code == 200) {
-                    stages.value = stageRes.body()?.data?.items ?: emptyList()
-                }
+        viewModelScope.launch { ensureMetadataLoaded() }
+    }
 
-                val semRes = apiService.getSemesters()
-                if (semRes.isSuccessful && semRes.body()?.code == 200) {
-                    semesters.value = semRes.body()?.data?.items ?: emptyList()
-                }
+    suspend fun ensureMetadataLoaded() {
+        if (
+            stages.value.isNotEmpty() &&
+            semesters.value.isNotEmpty() &&
+            systemUnits.value.isNotEmpty() &&
+            attachmentRoles.value.isNotEmpty()
+        ) {
+            return
+        }
+        try {
+            coroutineScope {
+                val stageDef = async { SessionMetadataRepository.getStages(apiService) }
+                val semDef = async { SessionMetadataRepository.getSemesters(apiService) }
+                val unitDef = async { SessionMetadataRepository.getUnits(apiService) }
+                val rolesDef = async { SessionMetadataRepository.getAttachmentRoles(apiService) }
+                stageDef.await()?.let { stages.value = it }
+                semDef.await()?.let { semesters.value = it }
+                unitDef.await()?.let { systemUnits.value = it }
+                rolesDef.await()?.let { attachmentRoles.value = it }
+            }
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+    }
 
-                val unitRes = apiService.getUnits()
-                if (unitRes.isSuccessful && unitRes.body()?.code == 200) {
-                    systemUnits.value = unitRes.body()?.data?.items ?: emptyList()
-                }
-                // Note: do NOT call onSemesterSelected("") here.
-                // initializeDefaultFilters will be called reactively after semesters load,
-                // and onSemesterSelected("") would race with it and reset the semester selection.
-            } catch (e: Exception) {
-                e.printStackTrace()
+    fun onScreenEntered(role: String) {
+        if (screenEnterJob?.isActive == true) return
+        screenEnterJob = viewModelScope.launch {
+            ensureMetadataLoaded()
+            var activeChildId = studentId.value
+            if (role == "PARENT" && activeChildId == null) {
+                val list = SessionMetadataRepository.getBoundChildren(apiService) ?: emptyList()
+                boundChildren.value = list
+                activeChildId = list.firstOrNull()?.id
+            }
+            val initKey = resolveFilterInitKey(role, activeChildId)
+            if (lastInitializedFilterKey != initKey) {
+                initializeDefaultFiltersInternal(role, activeChildId, forceReinit = false)
+            } else if (SessionMetadataRepository.consumeNoteListDirty()) {
+                fetchNotes(resetPage = false)
             }
         }
     }
@@ -73,13 +167,11 @@ class NoteListViewModel(application: Application) : AndroidViewModel(application
         selectedSubjectId.value = ""
         subjects.value = emptyList()
 
-        viewModelScope.launch {
+        subjectLoadJob?.cancel()
+        subjectLoadJob = viewModelScope.launch {
             try {
                 if (semesterId.isNotBlank()) {
-                    val subRes = apiService.getSemesterSubjects(semesterId = semesterId)
-                    if (subRes.isSuccessful && subRes.body()?.code == 200) {
-                        subjects.value = subRes.body()?.data?.items ?: emptyList()
-                    }
+                    subjects.value = SessionMetadataRepository.getSemesterSubjects(apiService, semesterId) ?: emptyList()
                 } else {
                     val subRes = apiService.getSubjects()
                     if (subRes.isSuccessful && subRes.body()?.code == 200) {
@@ -94,6 +186,7 @@ class NoteListViewModel(application: Application) : AndroidViewModel(application
                         } ?: emptyList()
                     }
                 }
+            } catch (_: CancellationException) {
             } catch (e: Exception) {
                 e.printStackTrace()
             }
@@ -105,10 +198,16 @@ class NoteListViewModel(application: Application) : AndroidViewModel(application
         fetchNotes(resetPage = true)
     }
 
-    fun fetchNotes(resetPage: Boolean = false) {
+    fun fetchNotes(resetPage: Boolean = false, scrollToTop: Boolean = resetPage) {
         if (resetPage) page.value = 1
-        viewModelScope.launch {
-            loading.value = true
+        fetchJob?.cancel()
+        val token = fetchSeq.incrementAndGet()
+        val showInitialLoading = notes.value.isEmpty()
+        loading.value = showInitialLoading
+        isRefreshing.value = !showInitialLoading
+
+        fetchJob = viewModelScope.launch {
+            val startMs = SystemClock.elapsedRealtime()
             try {
                 val res = apiService.getNotes(
                     page = page.value,
@@ -121,19 +220,32 @@ class NoteListViewModel(application: Application) : AndroidViewModel(application
                     difficultyStars = selectedDifficulty.value.toIntOrNull(),
                     studentId = studentId.value
                 )
+                val elapsedMs = SystemClock.elapsedRealtime() - startMs
 
                 if (res.isSuccessful && res.body()?.code == 200) {
                     val paginated = res.body()?.data
                     if (paginated != null) {
-                        notes.value = paginated.items
+                        serverNotes.value = paginated.items
                         totalPages.value = paginated.total_pages
                         totalItems.value = paginated.total
+                        if (scrollToTop) {
+                            scrollResetSeq.value += 1L
+                        }
+                        DiagnosticLogger.log(
+                            "NoteList",
+                            "I",
+                            "getNotes page=${page.value} count=${paginated.items.size} elapsed=${elapsedMs}ms"
+                        )
                     }
                 }
+            } catch (_: CancellationException) {
             } catch (e: Exception) {
                 e.printStackTrace()
             } finally {
-                loading.value = false
+                if (token == fetchSeq.get()) {
+                    loading.value = false
+                    isRefreshing.value = false
+                }
             }
         }
     }
@@ -142,18 +254,39 @@ class NoteListViewModel(application: Application) : AndroidViewModel(application
         if (selectedNoteDetail.value?.id == updatedNote.id) {
             selectedNoteDetail.value = updatedNote
         }
-        notes.value = notes.value.map { if (it.id == updatedNote.id) updatedNote else it }
+        serverNotes.value = serverNotes.value.map { if (it.id == updatedNote.id) updatedNote else it }
     }
 
     fun deleteNote(noteId: String) {
         viewModelScope.launch {
-            try {
-                val res = apiService.deleteNote(noteId)
-                if (res.isSuccessful && res.body()?.code == 200) {
-                    fetchNotes()
+            val targetNote = serverNotes.value.firstOrNull { it.id == noteId } ?: selectedNoteDetail.value
+            val title = targetNote?.question_source_name ?: targetNote?.source_paper_name ?: "错题笔记"
+            if (selectedNoteDetail.value?.id == noteId) {
+                selectedNoteDetail.value = null
+            }
+            val task = OutboxTask(
+                taskId = UUID.randomUUID().toString(),
+                clientRequestId = UUID.randomUUID().toString(),
+                serverId = tokenManager.getActiveServerIdSync() ?: tokenManager.getCachedAnchorServerIdSync() ?: "",
+                userId = tokenManager.getUserIdSync() ?: tokenManager.getCachedAnchorUserIdSync() ?: "",
+                targetStudentId = targetNote?.student_id ?: "",
+                operationType = OutboxOperationType.DELETE_NOTE,
+                noteId = noteId,
+                syncBaseTime = targetNote?.updated_at,
+                payloadJson = OutboxPayloadCodec.encodeDelete(DeleteNoteOutboxPayload(noteTitle = title)),
+                displayTitle = "删除 · $title"
+            )
+            when (val res = NoteSyncManager.enqueueAndAwaitGrace(getApplication(), task)) {
+                is GraceEnqueueResult.SyncedImmediately -> {
+                    serverNotes.value = serverNotes.value.filterNot { it.id == noteId }
+                    SproutToastController.success("笔记已删除")
                 }
-            } catch (e: Exception) {
-                e.printStackTrace()
+                is GraceEnqueueResult.HandedOffToBackground,
+                is GraceEnqueueResult.WaitingWifi -> {
+                    SproutToastController.info("已加入待同步删除队列，将在联网后提交")
+                }
+                is GraceEnqueueResult.Conflict -> SproutToastController.warning(res.message)
+                is GraceEnqueueResult.PermanentError -> SproutToastController.error(res.message)
             }
         }
     }
@@ -164,99 +297,123 @@ class NoteListViewModel(application: Application) : AndroidViewModel(application
         masteryLevel: String? = null,
         excludeFromReview: Boolean? = null,
         onSuccess: (NoteDto) -> Unit = {},
+        onQueued: ((NoteDto) -> Unit)? = null,
         onError: (String) -> Unit = {}
     ) {
         viewModelScope.launch {
-            try {
-                val now = java.time.Instant.now().toString()
-                val fields = mutableMapOf<String, okhttp3.RequestBody>(
-                    "sync_base_time" to now.toRequestBody("text/plain".toMediaTypeOrNull()),
-                    "force" to "true".toRequestBody("text/plain".toMediaTypeOrNull())
-                )
-                difficultyStars?.let {
-                    fields["difficulty_stars"] = it.toString().toRequestBody("text/plain".toMediaTypeOrNull())
+            val targetNote = serverNotes.value.firstOrNull { it.id == noteId } ?: selectedNoteDetail.value
+            val task = OutboxTask(
+                taskId = UUID.randomUUID().toString(),
+                clientRequestId = UUID.randomUUID().toString(),
+                serverId = tokenManager.getActiveServerIdSync() ?: tokenManager.getCachedAnchorServerIdSync() ?: "",
+                userId = tokenManager.getUserIdSync() ?: tokenManager.getCachedAnchorUserIdSync() ?: "",
+                targetStudentId = targetNote?.student_id ?: "",
+                operationType = OutboxOperationType.PATCH_NOTE_FIELDS,
+                noteId = noteId,
+                syncBaseTime = targetNote?.updated_at ?: java.time.Instant.now().toString(),
+                payloadJson = OutboxPayloadCodec.encodePatch(
+                    PatchNoteFieldsOutboxPayload(
+                        difficultyStars = difficultyStars,
+                        masteryLevel = masteryLevel,
+                        excludeFromReview = excludeFromReview
+                    )
+                ),
+                displayTitle = "快捷修改 · ${targetNote?.subject_name ?: "笔记"}"
+            )
+            when (val res = NoteSyncManager.enqueueAndAwaitGrace(getApplication(), task)) {
+                is GraceEnqueueResult.SyncedImmediately -> {
+                    val updated = res.serverNote ?: applyOverlay(
+                        targetNote ?: return@launch,
+                        OptimisticNoteOverlay(
+                            difficultyStars = difficultyStars?.toInt(),
+                            masteryLevel = masteryLevel,
+                            excludeFromReview = excludeFromReview
+                        )
+                    )
+                    res.serverNote?.let { applyUpdatedNote(it) }
+                    onSuccess(updated)
                 }
-                masteryLevel?.let {
-                    fields["mastery_level"] = it.toRequestBody("text/plain".toMediaTypeOrNull())
+                is GraceEnqueueResult.HandedOffToBackground,
+                is GraceEnqueueResult.WaitingWifi -> {
+                    val base = targetNote ?: return@launch
+                    val optimistic = applyOverlay(
+                        base,
+                        OptimisticNoteOverlay(
+                            difficultyStars = difficultyStars?.toInt(),
+                            masteryLevel = masteryLevel,
+                            excludeFromReview = excludeFromReview
+                        )
+                    )
+                    (onQueued ?: onSuccess)(optimistic)
                 }
-                excludeFromReview?.let {
-                    fields["exclude_from_review"] = it.toString().toRequestBody("text/plain".toMediaTypeOrNull())
-                }
-                val res = apiService.updateNote(noteId, fields, emptyList())
-                if (res.isSuccessful && res.body()?.code == 200) {
-                    val updatedNote = res.body()!!.data!!
-                    // Update selectedNoteDetail
-                    if (selectedNoteDetail.value?.id == noteId) {
-                        selectedNoteDetail.value = updatedNote
-                    }
-                    // Update in the notes list
-                    notes.value = notes.value.map { if (it.id == noteId) updatedNote else it }
-                    onSuccess(updatedNote)
-                } else {
-                    onError(res.body()?.msg ?: "更新失败")
-                }
-            } catch (e: Exception) {
-                onError(e.message ?: "网络错误")
+                is GraceEnqueueResult.Conflict -> onError(res.message)
+                is GraceEnqueueResult.PermanentError -> onError(res.message)
             }
         }
     }
 
-    private var lastInitializedStudentId: String? = "uninitialized"
-
-    fun initializeDefaultFilters(role: String, targetStudentId: String?) {
+    fun initializeDefaultFilters(role: String, targetStudentId: String?, forceReinit: Boolean = false) {
         viewModelScope.launch {
-            try {
-                // Wait for semesters to be loaded
-                var attempts = 0
-                while (semesters.value.isEmpty() && attempts < 50) {
-                    kotlinx.coroutines.delay(100)
-                    attempts++
-                }
-
-                var enrollYear: Int? = null
-                var semOffset: Int? = null
-                var activeChildId: String? = targetStudentId
-
-                if (role == "STUDENT") {
-                    val meRes = apiService.getCurrentUser()
-                    if (meRes.isSuccessful && meRes.body()?.code == 200) {
-                        val u = meRes.body()?.data
-                        enrollYear = u?.enrollment_year ?: u?.student_profile?.enrollment_year
-                        semOffset = u?.semester_offset ?: u?.student_profile?.semester_offset ?: 0
-                    }
-                } else if (role == "PARENT") {
-                    val childrenRes = apiService.getBoundChildren()
-                    if (childrenRes.isSuccessful && childrenRes.body()?.code == 200) {
-                        val list = childrenRes.body()?.data?.items ?: emptyList()
-                        boundChildren.value = list
-                        activeChildId = targetStudentId ?: studentId.value ?: list.firstOrNull()?.id
-                        studentId.value = activeChildId
-                        val child = list.find { it.id == activeChildId }
-                        enrollYear = child?.enrollment_year ?: child?.student_profile?.enrollment_year
-                        semOffset = child?.semester_offset ?: child?.student_profile?.semester_offset ?: 0
-                    }
-                }
-
-                if (lastInitializedStudentId == activeChildId && activeChildId != null) {
-                    fetchNotes(resetPage = true)
-                    return@launch
-                }
-                lastInitializedStudentId = activeChildId
-
-                if (enrollYear != null) {
-                    val calculatedName = calculateCurrentSemesterName(enrollYear, semOffset ?: 0)
-                    val matchingSem = semesters.value.find { it.name == calculatedName }
-                    if (matchingSem != null) {
-                        selectedSemesterId.value = matchingSem.id
-                        selectedStageId.value = matchingSem.stage_id
-                        onSemesterSelected(matchingSem.id)
-                    }
-                }
-            } catch (e: Exception) {
-                e.printStackTrace()
-            }
-            fetchNotes(resetPage = true)
+            ensureMetadataLoaded()
+            initializeDefaultFiltersInternal(role, targetStudentId, forceReinit)
         }
+    }
+
+    private suspend fun initializeDefaultFiltersInternal(
+        role: String,
+        targetStudentId: String?,
+        forceReinit: Boolean
+    ) {
+        try {
+            var enrollYear: Int? = null
+            var semOffset: Int? = null
+            var activeChildId: String? = targetStudentId
+            var profileLoaded = false
+
+            if (role == "STUDENT") {
+                val u = SessionMetadataRepository.getCurrentUser(apiService)
+                profileLoaded = u != null
+                enrollYear = u?.enrollment_year ?: u?.student_profile?.enrollment_year
+                semOffset = u?.semester_offset ?: u?.student_profile?.semester_offset ?: 0
+            } else if (role == "PARENT") {
+                val list = SessionMetadataRepository.getBoundChildren(apiService)
+                if (list != null) {
+                    profileLoaded = true
+                    boundChildren.value = list
+                    activeChildId = targetStudentId ?: studentId.value ?: list.firstOrNull()?.id
+                    studentId.value = activeChildId
+                    val child = list.find { it.id == activeChildId }
+                    enrollYear = child?.enrollment_year ?: child?.student_profile?.enrollment_year
+                    semOffset = child?.semester_offset ?: child?.student_profile?.semester_offset ?: 0
+                }
+            } else {
+                profileLoaded = true
+            }
+
+            val initKey = resolveFilterInitKey(role, activeChildId)
+            if (!forceReinit && lastInitializedFilterKey == initKey) {
+                SessionMetadataRepository.consumeNoteListDirty()
+                fetchNotes(resetPage = true)
+                return
+            }
+            if (profileLoaded && semesters.value.isNotEmpty()) {
+                lastInitializedFilterKey = initKey
+            }
+
+            if (enrollYear != null) {
+                val calculatedName = calculateCurrentSemesterName(enrollYear, semOffset ?: 0)
+                val matchingSem = semesters.value.find { it.name == calculatedName }
+                if (matchingSem != null) {
+                    selectedSemesterId.value = matchingSem.id
+                    selectedStageId.value = matchingSem.stage_id
+                    onSemesterSelected(matchingSem.id)
+                }
+            }
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+        SessionMetadataRepository.consumeNoteListDirty()
+        fetchNotes(resetPage = true)
     }
 
     private fun calculateCurrentSemesterName(enrollmentYear: Int, semesterOffset: Int): String {

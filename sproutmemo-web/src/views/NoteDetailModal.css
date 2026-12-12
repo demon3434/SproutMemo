@@ -128,9 +128,9 @@
 /* 模态框主体 (双栏) */
 .modal-body-columns {
   flex: 1;
+  min-height: 0;
   display: flex;
   overflow: hidden;
-  height: calc(100% - 70px);
 }
 
 .modal-body-columns.edit-mode-active {
@@ -190,6 +190,22 @@
   border-radius: var(--radius-md);
   padding: 16px 20px;
   box-shadow: 0 3px 0 0 var(--color-edge);
+}
+
+.answer-section-title {
+  color: var(--color-success);
+}
+
+.answer-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--color-success);
+  display: inline-block;
+}
+
+.note-text-area.answer-text-area {
+  border-left: 5px solid var(--color-success);
 }
 
 .text-content {

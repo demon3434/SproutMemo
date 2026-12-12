@@ -30,6 +30,7 @@ services:
       - sproutmemo_net
 
   backend:
+    # 默认回退滚动标签 :latest；生产环境亦可通过 .env 中的 BACKEND_IMAGE 指定版本标签（如 0.12-multiarch）
     image: ${BACKEND_IMAGE:-crpi-tyyqcg8a2rpatesk.cn-shanghai.personal.cr.aliyuncs.com/zixidaxian/sproutmemo-backend:latest}
     container_name: sproutmemo-backend
     restart: unless-stopped
@@ -42,6 +43,8 @@ services:
       BACKUP_DIR: /app/data/backups
       SNAPSHOT_DIR: /app/data/snapshots
       LOG_DIR: /app/data/logs
+      STT_MODELS_DIR: /app/data/stt_models
+      STT_AUTO_DOWNLOAD_MODELS: "${STT_AUTO_DOWNLOAD_MODELS:-true}"
       HOST_IP: ${HOST_IP:-192.168.7.51}
       HOST_PORT: ${HOST_PORT:-8080}
       SERVICE_ADVERTISE_HOST: ${HOST_IP:-192.168.7.51}
@@ -57,6 +60,7 @@ services:
       - sproutmemo_mdns
 
   web:
+    # 默认回退滚动标签 :latest；生产环境亦可通过 .env 中的 WEB_IMAGE 指定版本标签（如 0.12-multiarch）
     image: ${WEB_IMAGE:-crpi-tyyqcg8a2rpatesk.cn-shanghai.personal.cr.aliyuncs.com/zixidaxian/sproutmemo-web:latest}
     container_name: sproutmemo-web
     restart: unless-stopped

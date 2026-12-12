@@ -31,6 +31,6 @@
 -keep class com.sproutmemo.android.data.remote.model.** { *; }
 -keep class com.sproutmemo.android.data.remote.ApiService { *; }
 
-# Room compiler generated classes
--keep class * extends androidx.room.RoomDatabase
--dontwarn androidx.room.RoomDatabase
+# Keep local Gson draft snapshot models
+-keep class com.sproutmemo.android.data.local.NoteDraftSnapshot { *; }
+-keep class com.sproutmemo.android.data.local.DraftMediaSnapshot { *; }

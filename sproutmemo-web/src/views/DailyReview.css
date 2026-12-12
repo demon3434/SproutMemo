@@ -2,7 +2,8 @@
   display: flex;
   flex-direction: column;
   height: 100vh;
-  margin: -16px -20px;
+  height: 100dvh;
+  margin: calc(var(--content-pad-y) * -1) calc(var(--content-pad-x) * -1);
   background: transparent;
   overflow: hidden;
 }
@@ -41,6 +42,7 @@
 
 .tab-content {
   flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -93,7 +95,7 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
-  max-height: 360px;
+  max-height: clamp(240px, 52dvh, 620px);
   overflow-y: auto;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
@@ -233,6 +235,9 @@
 
 .history-tab {
   flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
   overflow: hidden;
 }
 

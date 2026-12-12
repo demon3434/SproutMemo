@@ -1,7 +1,6 @@
 package com.sproutmemo.android.ui.settings
 
 import android.app.Application
-import android.widget.Toast
 import android.content.Context
 import androidx.compose.foundation.background
 import androidx.activity.compose.BackHandler
@@ -28,45 +27,63 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.sproutmemo.android.data.local.NoteDraftStore
+import com.sproutmemo.android.data.local.UnsyncedDraftSummary
 import com.sproutmemo.android.data.remote.ApiClient
 import com.sproutmemo.android.data.remote.DiagnosticLogger
+import com.sproutmemo.android.data.remote.DualEndpointProbeDecision
 import com.sproutmemo.android.data.remote.model.*
 import com.sproutmemo.android.ui.components.StationeryCard
 import com.sproutmemo.android.ui.components.StationeryIcon
+import com.sproutmemo.android.ui.components.UnsyncedDraftLogoutDialog
 import com.sproutmemo.android.ui.components.gridPaper
 import com.sproutmemo.android.ui.theme.ThemeList
 import com.sproutmemo.android.ui.theme.LocalAppColors
+import com.sproutmemo.android.stt.SproutSttHolder
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 
 @Composable
 fun SettingsScreen(
     viewModel: SettingsViewModel,
     onLogout: () -> Unit,
-    onRegisterBackHandler: ((() -> Unit)?) -> Unit = {}
+    onRegisterBackHandler: ((() -> Unit)?) -> Unit = {},
+    onConfirmServerSwitchReset: (
+        intraUrl: String,
+        extraUrl: String,
+        preferredUrl: String,
+        serverId: String?,
+        resolvedDecision: DualEndpointProbeDecision.ResolvedServer?
+    ) -> Unit = { _, _, _, _, _ -> }
 ) {
     val user by viewModel.currentUser.collectAsState()
     val statusMessage by viewModel.statusMessage.collectAsState()
     val currentThemeId by viewModel.themeId.collectAsState()
     val colors = LocalAppColors.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
 
     var showDebugLogs by remember { mutableStateOf(false) }
     var showThemeSettings by remember { mutableStateOf(false) }
     var showVideoQuality by remember { mutableStateOf(false) }
     var showChangePassword by remember { mutableStateOf(false) }
     var showServerConfig by remember { mutableStateOf(false) }
-    var showLogoutConfirm by remember { mutableStateOf(false) }
+    var showVoiceSttSettings by remember { mutableStateOf(false) }
+    var pendingLogoutDraftSummary by remember { mutableStateOf<UnsyncedDraftSummary?>(null) }
 
-    val subPageBackHandler = remember(showDebugLogs, showVideoQuality, showChangePassword, showServerConfig, showThemeSettings) {
-        if (showDebugLogs || showVideoQuality || showChangePassword || showServerConfig || showThemeSettings) {
+    val subPageBackHandler = remember(showDebugLogs, showVideoQuality, showChangePassword, showServerConfig, showThemeSettings, showVoiceSttSettings) {
+        if (showDebugLogs || showVideoQuality || showChangePassword || showServerConfig || showThemeSettings || showVoiceSttSettings) {
             {
                 showDebugLogs = false
                 showVideoQuality = false
                 showChangePassword = false
                 showServerConfig = false
                 showThemeSettings = false
+                showVoiceSttSettings = false
             }
         } else {
             null
@@ -102,7 +119,18 @@ fun SettingsScreen(
     }
 
     if (showServerConfig) {
-        ServerConfigScreen(onBack = { showServerConfig = false })
+        ServerConfigScreen(
+            onBack = { showServerConfig = false },
+            onConfirmServerSwitchReset = { intra, extra, pref, sid, decision ->
+                showServerConfig = false
+                onConfirmServerSwitchReset(intra, extra, pref, sid, decision)
+            }
+        )
+        return
+    }
+
+    if (showVoiceSttSettings) {
+        VoiceSttSettingsScreen(onBack = { showVoiceSttSettings = false })
         return
     }
 
@@ -197,12 +225,46 @@ fun SettingsScreen(
                         "1080p" -> "超清画质 (1080P)"
                         else -> "高清标准 (720P)"
                     }
+                    val wifiOnlyVideo by viewModel.wifiOnlyVideoUpload.collectAsState()
                     StationeryIcon(name = "video", size = 18.dp, tint = colors.neonBlue)
                     Spacer(modifier = Modifier.width(12.dp))
                     Column {
-                        Text("视频上传压缩设置", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = colors.textPrimary)
-                        Text("当前品质: $activeQuality", fontSize = 13.sp, color = colors.textSecondary)
+                        Text("视频上传与压缩设置", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = colors.textPrimary)
+                        Text(
+                            text = "当前品质: $activeQuality · ${if (wifiOnlyVideo) "仅 Wi-Fi 自动上传" else "允许流量上传"}",
+                            fontSize = 13.sp,
+                            color = colors.textSecondary
+                        )
                     }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        // 4b. Voice input & offline STT model settings
+        val sttContext = LocalContext.current
+        val sttModelManager = remember(sttContext) { SproutSttHolder.getModelManager(sttContext) }
+        val sttState by sttModelManager.uiState.collectAsState()
+        StationeryCard(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { showVoiceSttSettings = true }
+        ) {
+            Row(
+                modifier = Modifier.padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                StationeryIcon(name = "mic", size = 18.dp, tint = colors.neonBlue)
+                Spacer(modifier = Modifier.width(12.dp))
+                Column {
+                    Text("语音输入设置", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = colors.textPrimary)
+                    val sttSubtitle = if (sttState.isFeatureEnabled) {
+                        "当前引擎: ${sttModelManager.getCurrentEngineDisplayName()}"
+                    } else {
+                        "已关闭"
+                    }
+                    Text(sttSubtitle, fontSize = 13.sp, color = colors.textSecondary)
                 }
             }
         }
@@ -254,7 +316,12 @@ fun SettingsScreen(
 
         OutlinedButton(
             onClick = {
-                showLogoutConfirm = true
+                scope.launch {
+                    val summary = withContext(Dispatchers.IO) {
+                        NoteDraftStore.summarizeAllUnsyncedWork(context)
+                    }
+                    pendingLogoutDraftSummary = summary
+                }
             },
             modifier = Modifier.fillMaxWidth().height(48.dp),
             shape = RoundedCornerShape(14.dp),
@@ -274,27 +341,14 @@ fun SettingsScreen(
         )
     }
 
-    if (showLogoutConfirm) {
-        AlertDialog(
-            onDismissRequest = { showLogoutConfirm = false },
-            title = { Text("确认退出", fontWeight = FontWeight.Bold) },
-            text = { Text("您确定要退出登录吗？") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showLogoutConfirm = false
-                        viewModel.logout()
-                        onLogout()
-                    }
-                ) {
-                    Text("确定", color = Color.Red, fontWeight = FontWeight.Bold)
-                }
+    pendingLogoutDraftSummary?.let { summary ->
+        UnsyncedDraftLogoutDialog(
+            draftSummary = summary,
+            onConfirm = {
+                pendingLogoutDraftSummary = null
+                onLogout()
             },
-            dismissButton = {
-                TextButton(onClick = { showLogoutConfirm = false }) {
-                    Text("取消")
-                }
-            }
+            onDismiss = { pendingLogoutDraftSummary = null }
         )
     }
 }

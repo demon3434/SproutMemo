@@ -15,63 +15,34 @@
 
           <!-- 题目文本正文 -->
           <div class="problem-body" v-if="note.auxiliary_text">
-            <div class="body-label">习题正文</div>
+            <div class="body-label">题目正文</div>
             <p class="body-text">{{ note.auxiliary_text }}</p>
           </div>
 
-          <!-- 附件多媒体展示托盘 (参照查看习题页面样式) -->
-          <div class="attachments-body" v-if="images.length > 0 || audios.length > 0 || videos.length > 0">
-            <div class="body-label" style="display:flex; align-items:center; gap:6px;"><AppIcon name="paperclip" :size="15" /> 关联多媒体附件：</div>
-
-            <!-- 图片附件网格 -->
-            <div v-if="images.length > 0" class="image-gallery-block" style="margin-top: 8px;">
-              <span class="sub-section-title" style="font-size: 12.5px; font-weight: 700; color: var(--text-muted); display: flex; align-items: center; gap: 5px; margin-bottom: 6px;"><AppIcon name="image" :size="14" /> 图片列表 (共 {{ images.length }} 张，点击进入大图预览)</span>
-              <div class="preview-images-grid">
-                <div
-                  v-for="img in images"
-                  :key="img.id"
-                  class="img-thumb-card"
-                  @click="openMedia(img)"
-                >
-                  <img :src="getAbsoluteUrl(img.storage_path)" alt="thumb" />
-                  <div class="img-title-overlay" :title="img.title || img.original_name">
-                    {{ img.title || img.original_name }}
-                  </div>
-                </div>
-              </div>
+          <!-- 非剧透题目附件展示区 -->
+          <div class="attachments-body" v-if="partitioned.nonSpoilerAttachments.length > 0">
+            <div class="body-label" style="display:flex; align-items:center; gap:6px;">
+              <AppIcon name="paperclip" :size="15" /> 题目多媒体附件：
             </div>
-
-            <!-- 音频附件播放列表 -->
-            <div v-if="audios.length > 0" class="audio-gallery-block" style="margin-top: 14px;">
-              <span class="sub-section-title" style="font-size: 12.5px; font-weight: 700; color: var(--text-muted); display: flex; align-items: center; gap: 5px; margin-bottom: 6px;"><AppIcon name="music" :size="14" /> 录音附件 (共 {{ audios.length }} 个)</span>
-              <div class="audio-players-list">
-                <div v-for="aud in audios" :key="aud.id" class="audio-player-item">
-                  <div class="audio-info">
-                    <span class="audio-icon-status"><AppIcon name="volume" :size="15" /></span>
-                    <span class="audio-filename" :title="aud.title || aud.original_name">
-                      {{ aud.title || aud.original_name }}
-                    </span>
-                  </div>
-                  <audio controls class="custom-audio" :src="getAbsoluteUrl(aud.storage_path)"></audio>
-                </div>
-              </div>
-            </div>
-
-            <!-- 视频附件播放列表 -->
-            <div v-if="videos.length > 0" class="video-gallery-block" style="margin-top: 14px;">
-              <span class="sub-section-title" style="font-size: 12.5px; font-weight: 700; color: var(--text-muted); display: flex; align-items: center; gap: 5px; margin-bottom: 6px;"><AppIcon name="video" :size="14" /> 视频附件 (共 {{ videos.length }} 个)</span>
-              <div class="video-players-list">
-                <div v-for="vid in videos" :key="vid.id" class="video-player-item">
-                  <div class="video-info">
-                    <span class="video-filename" :title="vid.title || vid.original_name" style="display:flex; align-items:center; gap:5px;">
-                      <AppIcon name="video" :size="14" /> {{ vid.title || vid.original_name }}
-                    </span>
-                  </div>
-                  <video controls class="custom-video" :src="getAbsoluteUrl(vid.storage_path)"></video>
-                </div>
-              </div>
-            </div>
+            <NoteMediaGallery
+              :attachments="partitioned.nonSpoilerAttachments"
+              :show-role-badge="partitioned.spoilerGroups.length > 0"
+              @open-image="openScopedLightbox"
+            />
           </div>
+
+          <!-- 剧透分区（由维度表 is_spoiler 动态驱动，切题自动重封） -->
+          <ReviewAnswerEnvelope
+            v-for="group in partitioned.spoilerGroups"
+            :key="group.role.id"
+            :title="group.role.name"
+            :color-token="group.role.color_token"
+            :answer-text="group.answerText"
+            :attachments="group.attachments"
+            :expanded="Boolean(revealedRoleIds[group.role.id])"
+            @toggle="toggleSpoilerGroup(group.role.id)"
+            @open-image="openScopedLightbox"
+          />
         </div>
       </div>
 
@@ -207,21 +178,26 @@
 
     </div>
 
-    <!-- 全屏多媒体 Lightbox 浮层 -->
-    <MediaLightbox
-      :visible="lightboxVisible"
-      :media-url="activeMediaUrl"
-      :file-type="activeFileType"
-      :title="activeMediaTitle"
-      @close="lightboxVisible = false"
+    <!-- 分区隔离的大图预览灯箱（题目图与答案图互不越界） -->
+    <ImageLightbox
+      :visible="lightboxIndex !== null"
+      :images="lightboxImages"
+      v-model:index="lightboxIndex"
+      :is-edit-mode="false"
+      @close="closeLightbox"
+      @rotate-left="rotateLightboxImage(-90)"
+      @rotate-right="rotateLightboxImage(90)"
     />
   </div>
 </template>
 
 <script setup>
 import { ref, reactive, computed, onMounted, onUnmounted, watch } from 'vue';
-import MediaLightbox from './MediaLightbox.vue';
+import ImageLightbox from './ImageLightbox.vue';
 import AppIcon from './AppIcon.vue';
+import NoteMediaGallery from './NoteMediaGallery.vue';
+import ReviewAnswerEnvelope from './ReviewAnswerEnvelope.vue';
+import { useAttachmentRoles } from '../composables/useAttachmentRoles.js';
 
 const props = defineProps({
   note: { type: Object, required: true },
@@ -240,11 +216,12 @@ const seconds = ref(0);
 let timerId = null;
 const isTimerPaused = ref(false);
 
-// 多媒体 Lightbox
-const lightboxVisible = ref(false);
-const activeMediaUrl = ref('');
-const activeFileType = ref('IMAGE');
-const activeMediaTitle = ref('');
+// 分区隔离大图灯箱 & 答案封签展开状态
+const lightboxImages = ref([]);
+const lightboxIndex = ref(null);
+const revealedRoleIds = reactive({});
+
+const { attachmentRoles, loadAttachmentRoles, partitionNoteAttachments } = useAttachmentRoles();
 
 // 反馈表单
 const selectedOutcomeCode = ref('');
@@ -278,21 +255,19 @@ const formattedTime = computed(() => {
   return `${m}:${s}`;
 });
 
-const images = computed(() => {
-  return props.note?.attachments?.filter(a => a.file_type === 'IMAGE') || [];
+const partitioned = computed(() => {
+  return partitionNoteAttachments(props.note, attachmentRoles.value);
 });
 
-const audios = computed(() => {
-  return props.note?.attachments?.filter(a => a.file_type === 'AUDIO') || [];
-});
-
-const videos = computed(() => {
-  return props.note?.attachments?.filter(a => a.file_type === 'VIDEO') || [];
-});
+function toggleSpoilerGroup(roleId) {
+  revealedRoleIds[roleId] = !revealedRoleIds[roleId];
+}
 
 function initCard() {
   seconds.value = 0;
   startTimer();
+  Object.keys(revealedRoleIds).forEach(k => delete revealedRoleIds[k]);
+  closeLightbox();
 
   if (props.note) {
     form.newMastery = props.note.mastery_level || 'PARTIAL';
@@ -315,6 +290,7 @@ watch(() => props.note?.id, () => {
 });
 
 onMounted(() => {
+  loadAttachmentRoles();
   initCard();
   document.addEventListener('visibilitychange', handleVisibilityChange);
 });
@@ -355,21 +331,20 @@ function selectOutcome(out) {
   }
 }
 
-function getAbsoluteUrl(relPath) {
-  if (!relPath) return '';
-  if (relPath.startsWith('http://') || relPath.startsWith('https://')) {
-    return relPath;
-  }
-  const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:8000/api/v1';
-  const serverHost = API_BASE.replace('/api/v1', '');
-  return `${serverHost}/uploads/${relPath}`;
+function openScopedLightbox({ images, index }) {
+  lightboxImages.value = (images || []).map(img => ({ ...img, rotation: 0 }));
+  lightboxIndex.value = index;
 }
 
-function openMedia(att) {
-  activeMediaUrl.value = getAbsoluteUrl(att.storage_path);
-  activeFileType.value = att.file_type;
-  activeMediaTitle.value = att.original_name || '多媒体预览';
-  lightboxVisible.value = true;
+function closeLightbox() {
+  lightboxIndex.value = null;
+  lightboxImages.value = [];
+}
+
+function rotateLightboxImage(deltaAngle) {
+  const idx = lightboxIndex.value;
+  if (idx === null || !lightboxImages.value[idx]) return;
+  lightboxImages.value[idx].rotation = ((lightboxImages.value[idx].rotation || 0) + deltaAngle) % 360;
 }
 
 function handleSubmit() {

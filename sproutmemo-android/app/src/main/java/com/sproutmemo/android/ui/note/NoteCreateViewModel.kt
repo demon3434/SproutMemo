@@ -1,196 +1,239 @@
 package com.sproutmemo.android.ui.note
 
 import android.app.Application
-import android.net.Uri
 import androidx.lifecycle.viewModelScope
-import com.sproutmemo.android.data.remote.ApiClient
-import com.sproutmemo.android.data.remote.model.*
+import com.sproutmemo.android.data.local.NoteDraftStore
+import com.sproutmemo.android.data.sync.GraceEnqueueResult
+import com.sproutmemo.android.data.sync.NoteSyncManager
+import com.sproutmemo.android.data.sync.OutboxPayloadCodec
+import com.sproutmemo.android.data.sync.OutboxProgressSnapshot
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import okhttp3.MediaType.Companion.toMediaTypeOrNull
-import okhttp3.MultipartBody
-import okhttp3.RequestBody.Companion.asRequestBody
-import okhttp3.RequestBody.Companion.toRequestBody
-import java.io.File
 
-class NoteCreateViewModel(application: Application) : NoteFormViewModel(application) {
-
+class NoteCreateViewModel(application: Application) : NoteFormViewModel(
+    application = application,
+    autoSelectDefaults = true,
+    autoLoadInInit = false
+) {
     private val _submitState = MutableStateFlow<CreateNoteState>(CreateNoteState.Idle)
     override val submitState: StateFlow<CreateNoteState> = _submitState
 
-    private val gson = com.google.gson.Gson()
+    private val _graceProgress = MutableStateFlow<OutboxProgressSnapshot?>(null)
+    val graceProgress: StateFlow<OutboxProgressSnapshot?> = _graceProgress.asStateFlow()
+
+    val editingOutboxTaskId = MutableStateFlow<String?>(null)
+    private var editingOutboxNoteId: String? = null
+    private var manualHandoffSignal: CompletableDeferred<Unit>? = null
+
+    private val scopeKey: String by lazy {
+        val serverKey = NoteDraftStore.buildServerDraftKey(
+            tokenManager.getActiveServerIdSync(),
+            tokenManager.getActiveServerUrlSync()
+        )
+        "create_${serverKey}_${tokenManager.getUserIdSync() ?: "anon"}"
+    }
+
+    init {
+        initializeCreateForm()
+    }
+
+    override fun resolveDraftScopeKey(): String = scopeKey
+
+    private fun initializeCreateForm() {
+        val draft = NoteDraftStore.loadDraft(getApplication(), scopeKey)
+        if (draft != null) {
+            applyDraftSnapshot(draft)
+            restoredFromDraft.value = true
+            hasDraftContent.value = true
+            loadMetadata(preserveExistingSelections = true)
+        } else {
+            loadMetadata(preserveExistingSelections = false)
+        }
+        startDraftAutoSave()
+    }
+
+    fun loadPendingCreateTask(taskId: String?) {
+        if (taskId.isNullOrBlank()) {
+            if (editingOutboxTaskId.value != null) {
+                clearFormFieldsAndDraft()
+            }
+            return
+        }
+        if (editingOutboxTaskId.value == taskId) return
+        val task = NoteSyncManager.getTaskById(taskId) ?: return
+        val payload = OutboxPayloadCodec.decodeCreate(task.payloadJson) ?: return
+        editingOutboxTaskId.value = task.taskId
+        editingOutboxNoteId = task.noteId
+
+        isHydrating = true
+        try {
+            selectedStageId.value = payload.stageId
+            selectedSemesterId.value = payload.semesterId
+            selectedSubjectId.value = payload.subjectId
+            sourceType.value = payload.sourceType.ifBlank { "BOOK" }
+            selectedQuestionSourceId.value = payload.questionSourceId ?: ""
+            paperCategory.value = payload.paperCategory ?: "MIDTERM"
+            sourcePaperName.value = payload.sourcePaperName ?: ""
+            selectedUnitCode.value = payload.unitCode.toString()
+            pageNumber.value = payload.pageNumber ?: ""
+            difficultyStars.value = payload.difficultyStars.toInt()
+            masteryLevel.value = payload.masteryLevel
+            inReviewPool.value = !payload.excludeFromReview
+            auxiliaryText.value = payload.auxiliaryText ?: ""
+            answerText.value = payload.answerText ?: ""
+            localMediaItems.value = NoteOutboxMapper.outboxMediaToLocalItems(task)
+            userModifiedForm = true
+        } finally {
+            isHydrating = false
+        }
+        loadMetadata(preserveExistingSelections = true)
+    }
+
+    fun requestManualHandoff() {
+        manualHandoffSignal?.complete(Unit)
+    }
 
     override fun submitNote() {
         if (_submitState.value is CreateNoteState.Submitting) return
 
-        if (selectedStageId.value.isBlank()) {
-            _submitState.value = CreateNoteState.Error("请选择学习阶段")
+        val fieldError = validateFields()
+        if (fieldError != null) {
+            _submitState.value = CreateNoteState.Error(fieldError)
             return
         }
-        if (selectedSemesterId.value.isBlank()) {
-            _submitState.value = CreateNoteState.Error("请选择学期")
-            return
-        }
-        if (selectedSubjectId.value.isBlank()) {
-            _submitState.value = CreateNoteState.Error("请选择学科")
+        validateNoteElementsError()?.let { err ->
+            _submitState.value = CreateNoteState.Error(err)
             return
         }
 
-        if (sourceType.value == "BOOK") {
-            if (selectedQuestionSourceId.value.isBlank()) {
-                _submitState.value = CreateNoteState.Error("请选择关联的已存习题册")
-                return
-            }
-            if (selectedUnitCode.value.isBlank()) {
-                _submitState.value = CreateNoteState.Error("请选择章节单元")
-                return
-            }
-            if (pageNumber.value.isBlank()) {
-                _submitState.value = CreateNoteState.Error("请输入页码")
-                return
-            }
-            if (!pageNumber.value.any { it.isDigit() }) {
-                _submitState.value = CreateNoteState.Error("页码格式不正确，必须包含数字数值")
-                return
-            }
-        } else {
-            if (paperCategory.value.isBlank()) {
-                _submitState.value = CreateNoteState.Error("请选择试卷分类")
-                return
-            }
-            if (selectedUnitCode.value.isBlank()) {
-                _submitState.value = CreateNoteState.Error("请选择章节单元")
-                return
-            }
-            if (sourcePaperName.value.isBlank()) {
-                _submitState.value = CreateNoteState.Error("请输入自定义来源/试卷名称")
-                return
-            }
-        }
+        val handoffSignal = CompletableDeferred<Unit>()
+        manualHandoffSignal = handoffSignal
+        _graceProgress.value = null
+        _submitState.value = CreateNoteState.Submitting
 
         viewModelScope.launch {
-            _submitState.value = CreateNoteState.Submitting
             try {
-                val res = withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    val fields = mutableMapOf<String, okhttp3.RequestBody>()
-                    fun addField(key: String, value: String) {
-                        fields[key] = value.toRequestBody("text/plain".toMediaTypeOrNull())
-                    }
-
-                    addField("stage_id", selectedStageId.value)
-                    addField("semester_id", selectedSemesterId.value)
-                    addField("subject_id", selectedSubjectId.value)
-                    addField("source_type", sourceType.value)
-                    addField("difficulty_stars", difficultyStars.value.toString())
-                    addField("mastery_level", masteryLevel.value)
-                    addField("exclude_from_review", (!inReviewPool.value).toString())
-                    if (auxiliaryText.value.isNotBlank()) addField("auxiliary_text", auxiliaryText.value)
-
-                    if (sourceType.value == "BOOK") {
-                        addField("question_source_id", selectedQuestionSourceId.value)
-                        addField("unit_code", selectedUnitCode.value)
-                        addField("page_number", pageNumber.value.trim())
-                    } else {
-                        addField("paper_category", paperCategory.value)
-                        addField("unit_code", selectedUnitCode.value)
-                        addField("source_paper_name", sourcePaperName.value.trim())
-                    }
-
-                    val parts = mutableListOf<MultipartBody.Part>()
-                    localMediaItems.value.forEach { item ->
-                        val compressedFile: File? = when (item.type) {
-                            "image" -> {
-                                val cUri = item.compressedUri
-                                if (cUri != null && cUri.scheme == "file" && item.rotation % 360f == 0f) {
-                                    val file = File(cUri.path ?: "")
-                                    if (file.exists()) file else compressor.compressImage(item.uri, item.rotation)
-                                } else {
-                                    compressor.compressImage(item.uri, item.rotation)
-                                }
-                            }
-                            "video" -> {
-                                val cUri = item.compressedUri
-                                if (cUri != null && cUri.scheme == "file") {
-                                    val file = File(cUri.path ?: "")
-                                    if (file.exists()) file else compressor.compressVideo(item.uri, selectedVideoResolution.value)
-                                } else {
-                                    compressor.compressVideo(item.uri, selectedVideoResolution.value)
-                                }
-                            }
-                            else -> {
-                                val cUri = item.compressedUri
-                                if (cUri != null && cUri.scheme == "file") {
-                                    val file = File(cUri.path ?: "")
-                                    if (file.exists()) file else {
-                                        val cacheDir = getApplication<Application>().cacheDir
-                                        val tempFile = File(cacheDir, "AUD_${System.currentTimeMillis()}.m4a")
-                                        getApplication<Application>().contentResolver.openInputStream(item.uri)?.use { input ->
-                                            tempFile.outputStream().use { output -> input.copyTo(output) }
-                                        }
-                                        tempFile
-                                    }
-                                } else {
-                                    val cacheDir = getApplication<Application>().cacheDir
-                                    val tempFile = File(cacheDir, "AUD_${System.currentTimeMillis()}.m4a")
-                                    getApplication<Application>().contentResolver.openInputStream(item.uri)?.use { input ->
-                                        tempFile.outputStream().use { output -> input.copyTo(output) }
-                                    }
-                                    tempFile
-                                }
-                            }
-                        }
-
-                        if (compressedFile != null && compressedFile.exists()) {
-                            val (partName, mimeType) = when (item.type) {
-                                "video" -> Pair("videos", "video/mp4")
-                                "audio" -> Pair("audios", "audio/aac")
-                                else -> Pair("images", "image/jpeg")
-                            }
-                            val reqBody = compressedFile.asRequestBody(mimeType.toMediaTypeOrNull())
-                            parts.add(MultipartBody.Part.createFormData(partName, compressedFile.name, reqBody))
-                        }
-                    }
-
-                    localMediaItems.value.filter { it.type == "image" }.forEach { item ->
-                        parts.add(MultipartBody.Part.createFormData("image_titles", item.name))
-                    }
-                    localMediaItems.value.filter { it.type == "audio" }.forEach { item ->
-                        parts.add(MultipartBody.Part.createFormData("audio_titles", item.name))
-                    }
-                    localMediaItems.value.filter { it.type == "video" }.forEach { item ->
-                        parts.add(MultipartBody.Part.createFormData("video_titles", item.name))
-                    }
-
-                    apiService.createNote(fields, parts)
+                val existingTaskId = editingOutboxTaskId.value
+                val existingNoteId = editingOutboxNoteId
+                val task = withContext(Dispatchers.IO) {
+                    NoteOutboxMapper.buildCreateOutboxTask(
+                        context = getApplication(),
+                        form = this@NoteCreateViewModel,
+                        compressor = compressor,
+                        existingTaskId = existingTaskId,
+                        existingNoteId = existingNoteId
+                    )
                 }
 
-                if (res.isSuccessful && res.body()?.code == 200) {
-                    _submitState.value = CreateNoteState.Success
-                } else {
-                    val rawError = res.errorBody()?.string()
-                    val errorMsg = try {
-                        if (!rawError.isNullOrEmpty()) {
-                            val json = gson.fromJson(rawError, Map::class.java)
-                            (json["msg"] as? String) ?: (json["detail"] as? String) ?: "录入失败 (${res.code()})"
-                        } else {
-                            res.body()?.msg ?: "录入失败 (${res.code()})"
-                        }
-                    } catch (e: Exception) {
-                        "录入失败 (${res.code()})"
+                when (val result = NoteSyncManager.enqueueAndAwaitGrace(
+                    context = getApplication(),
+                    task = task,
+                    onProgress = { snap -> _graceProgress.value = snap },
+                    manualHandoffSignal = handoffSignal
+                )) {
+                    is GraceEnqueueResult.SyncedImmediately -> {
+                        clearFormFieldsAndDraft()
+                        _submitState.value = CreateNoteState.Success
                     }
-                    _submitState.value = CreateNoteState.Error(errorMsg)
+                    is GraceEnqueueResult.HandedOffToBackground -> {
+                        clearFormFieldsAndDraft()
+                        _submitState.value = CreateNoteState.HandedOff(isWaitingWifi = false)
+                    }
+                    is GraceEnqueueResult.WaitingWifi -> {
+                        clearFormFieldsAndDraft()
+                        _submitState.value = CreateNoteState.HandedOff(isWaitingWifi = true)
+                    }
+                    is GraceEnqueueResult.Conflict -> {
+                        _submitState.value = CreateNoteState.Error(result.message)
+                    }
+                    is GraceEnqueueResult.PermanentError -> {
+                        _submitState.value = CreateNoteState.Error(result.message)
+                    }
                 }
             } catch (e: Exception) {
-                _submitState.value = CreateNoteState.Error("网络请求失败: ${e.localizedMessage}")
+                _submitState.value = CreateNoteState.Error("保存失败: ${e.localizedMessage}")
+            } finally {
+                _graceProgress.value = null
+                manualHandoffSignal = null
             }
         }
     }
 
+    private fun validateFields(): String? {
+        if (selectedStageId.value.isBlank()) return "请选择学习阶段"
+        if (selectedSemesterId.value.isBlank()) return "请选择学期"
+        if (selectedSubjectId.value.isBlank()) return "请选择学科"
+        if (sourceType.value == "BOOK") {
+            if (selectedQuestionSourceId.value.isBlank()) return "请选择关联的已存习题册"
+            if (selectedUnitCode.value.isBlank()) return "请选择章节单元"
+            if (pageNumber.value.isBlank()) return "请输入页码"
+            if (!pageNumber.value.any { it.isDigit() }) return "页码格式不正确，必须包含数字数值"
+        } else {
+            if (paperCategory.value.isBlank()) return "请选择试卷分类"
+            if (selectedUnitCode.value.isBlank()) return "请选择章节单元"
+            if (sourcePaperName.value.isBlank()) return "请输入自定义来源/试卷名称"
+        }
+        return null
+    }
+
+    private fun clearFormFieldsAndDraft() {
+        isHydrating = true
+        try {
+            auxiliaryText.value = ""
+            answerText.value = ""
+            pageNumber.value = ""
+            sourcePaperName.value = ""
+            difficultyStars.value = 3
+            masteryLevel.value = "CLUELESS"
+            inReviewPool.value = true
+            localMediaItems.value = emptyList()
+            editingOutboxTaskId.value = null
+            editingOutboxNoteId = null
+        } finally {
+            isHydrating = false
+        }
+        clearDraft()
+    }
+
+    fun clearSubmitState() {
+        _submitState.value = CreateNoteState.Idle
+    }
+
     fun resetState() {
         _submitState.value = CreateNoteState.Idle
-        auxiliaryText.value = ""
-        localMediaItems.value = emptyList()
+        editingOutboxTaskId.value = null
+        clearFormFieldsAndDraft()
+    }
+
+    fun discardDraftAndReset() {
+        clearDraft()
+        editingOutboxTaskId.value = null
+        editingOutboxNoteId = null
+        isHydrating = true
+        try {
+            sourceType.value = "BOOK"
+            selectedStageId.value = ""
+            selectedSemesterId.value = ""
+            selectedSubjectId.value = ""
+            selectedQuestionSourceId.value = ""
+            paperCategory.value = "MIDTERM"
+            sourcePaperName.value = ""
+            selectedUnitCode.value = ""
+            pageNumber.value = ""
+            difficultyStars.value = 3
+            masteryLevel.value = "CLUELESS"
+            inReviewPool.value = true
+            auxiliaryText.value = ""
+            answerText.value = ""
+            localMediaItems.value = emptyList()
+        } finally {
+            isHydrating = false
+        }
+        loadMetadata(preserveExistingSelections = false)
     }
 }

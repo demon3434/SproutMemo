@@ -1,12 +1,14 @@
 import { ref } from 'vue';
 import { showAlert, showConfirm } from '../services/dialog.js';
 import { compressImage } from '../utils/imageCompressor.js';
+import { getDefaultRoleId, getNextRoleId, canSwitchAttachmentRole, sortAttachmentsByRole } from './useAttachmentRoles.js';
 
 export function useNoteImages() {
   const uploadFiles = ref([]);
   const previewUrls = ref([]);
   const imageTitles = ref([]);
   const imageRotations = ref([]);
+  const imageRoleIds = ref([]);
 
   // ── 图片附件选择与压缩 ──
   async function handleFileChange(event) {
@@ -25,14 +27,17 @@ export function useNoteImages() {
         previewUrls.value.push(URL.createObjectURL(compressedFile));
         imageTitles.value.push('');
         imageRotations.value.push(0);
+        imageRoleIds.value.push(getDefaultRoleId());
       } catch (err) {
         console.error('Image compression failed, using original:', err);
         uploadFiles.value.push(file);
         previewUrls.value.push(URL.createObjectURL(file));
         imageTitles.value.push('');
         imageRotations.value.push(0);
+        imageRoleIds.value.push(getDefaultRoleId());
       }
     }
+    reorderImagesByRole();
     event.target.value = '';
   }
 
@@ -43,6 +48,7 @@ export function useNoteImages() {
     previewUrls.value.splice(index, 1);
     imageTitles.value.splice(index, 1);
     imageRotations.value.splice(index, 1);
+    imageRoleIds.value.splice(index, 1);
   }
 
   // ── 拖拽排序逻辑 ──
@@ -85,16 +91,20 @@ export function useNoteImages() {
     const movedFile = uploadFiles.value[dragIndex.value];
     const movedTitle = imageTitles.value[dragIndex.value];
     const movedRotation = imageRotations.value[dragIndex.value];
+    const movedRoleId = imageRoleIds.value[dragIndex.value];
 
     previewUrls.value.splice(dragIndex.value, 1);
     uploadFiles.value.splice(dragIndex.value, 1);
     imageTitles.value.splice(dragIndex.value, 1);
     imageRotations.value.splice(dragIndex.value, 1);
+    imageRoleIds.value.splice(dragIndex.value, 1);
 
     previewUrls.value.splice(targetIdx, 0, movedUrl);
     uploadFiles.value.splice(targetIdx, 0, movedFile);
     imageTitles.value.splice(targetIdx, 0, movedTitle);
     imageRotations.value.splice(targetIdx, 0, movedRotation);
+    imageRoleIds.value.splice(targetIdx, 0, movedRoleId);
+    reorderImagesByRole();
   }
 
   function handleDragEnd() {
@@ -179,11 +189,45 @@ export function useNoteImages() {
     }
   }
 
+  function reorderImagesByRole() {
+    const n = uploadFiles.value.length;
+    if (n <= 1) return;
+    const indices = Array.from({ length: n }, (_, i) => i);
+    const ordered = sortAttachmentsByRole(indices, i => imageRoleIds.value[i]);
+    uploadFiles.value = ordered.map(i => uploadFiles.value[i]);
+    previewUrls.value = ordered.map(i => previewUrls.value[i]);
+    imageTitles.value = ordered.map(i => imageTitles.value[i]);
+    imageRotations.value = ordered.map(i => imageRotations.value[i]);
+    imageRoleIds.value = ordered.map(i => imageRoleIds.value[i]);
+  }
+
+  function cycleImageRole(idx, { auxiliaryText = '', answerText = '', onBlocked = null } = {}) {
+    if (idx < 0 || idx >= imageRoleIds.value.length) return;
+    const check = canSwitchAttachmentRole({
+      index: idx,
+      auxiliaryText,
+      answerText,
+      items: imageRoleIds.value,
+      getRoleIdFn: id => id
+    });
+    if (!check.allowed) {
+      if (onBlocked) {
+        onBlocked(check.reason);
+      } else {
+        showAlert(check.reason);
+      }
+      return;
+    }
+    imageRoleIds.value[idx] = check.nextRoleId;
+    reorderImagesByRole();
+  }
+
   function resetImages() {
     uploadFiles.value = [];
     previewUrls.value = [];
     imageTitles.value = [];
     imageRotations.value = [];
+    imageRoleIds.value = [];
   }
 
   return {
@@ -191,6 +235,8 @@ export function useNoteImages() {
     previewUrls,
     imageTitles,
     imageRotations,
+    imageRoleIds,
+    cycleImageRole,
     handleFileChange,
     removeImage,
     dragIndex,

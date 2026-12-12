@@ -1,7 +1,6 @@
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
-    id("com.google.devtools.ksp")
 }
 
 android {
@@ -19,6 +18,15 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
             useSupportLibrary = true
+        }
+    }
+
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a")
+            isUniversalApk = false
         }
     }
 
@@ -50,11 +58,15 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
     composeOptions {
         kotlinCompilerExtensionVersion = "1.5.8"
     }
     packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
@@ -83,14 +95,6 @@ dependencies {
     implementation("com.squareup.retrofit2:retrofit:2.9.0")
     implementation("com.squareup.retrofit2:converter-gson:2.9.0")
 
-    // Room DB
-    val roomVersion = "2.6.1"
-    implementation("androidx.room:room-runtime:$roomVersion")
-    implementation("androidx.room:room-ktx:$roomVersion")
-    ksp("androidx.room:room-compiler:$roomVersion")
-
-    // WorkManager
-    implementation("androidx.work:work-runtime-ktx:2.9.0")
 
     // Jetpack DataStore
     implementation("androidx.datastore:datastore-preferences:1.0.0")
@@ -113,6 +117,12 @@ dependencies {
 
     // Material3 Window Size Class (Responsive Tablet Adaptation)
     implementation("androidx.compose.material3:material3-window-size-class:1.2.0")
+
+    // WorkManager for reliable background Outbox sync
+    implementation("androidx.work:work-runtime-ktx:2.9.0")
+
+    // On-device Offline Speech Recognition (sherpa-onnx)
+    implementation(files("libs/sherpa-onnx-2.0.3.aar"))
 
     // Testing
     testImplementation("junit:junit:4.13.2")

@@ -25,7 +25,10 @@ import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Router
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.CloudOff
-import com.sproutmemo.android.data.local.TokenManager
+import com.sproutmemo.android.data.remote.ApiClient
+import com.sproutmemo.android.data.sync.NoteSyncManager
+import com.sproutmemo.android.ui.components.CloudSyncButton
+import com.sproutmemo.android.ui.components.SproutToastController
 import com.sproutmemo.android.ui.components.StationeryIcon
 import com.sproutmemo.android.ui.components.gridPaper
 import com.sproutmemo.android.ui.theme.LocalAppColors
@@ -55,6 +58,7 @@ fun AppShell(
     isTabletLandscape: Boolean = false,
     onBackPressed: (() -> Unit)? = null,
     onNavigateToHistory: (() -> Unit)? = null,
+    onCloudSyncClick: () -> Unit = {},
     content: @Composable () -> Unit
 ) {
     val colors = LocalAppColors.current
@@ -66,6 +70,7 @@ fun AppShell(
             modifier = Modifier
                 .fillMaxSize()
                 .background(colors.darkBg)
+                .imePadding()
         ) {
             content()
         }
@@ -283,8 +288,9 @@ fun AppShell(
                 val isProbingRoute by NetworkProbeManager.isProbing.collectAsState()
                 val probeStatusMessage by NetworkProbeManager.probeStatusMessage.collectAsState()
 
-                val tokenManager = remember { TokenManager(context) }
-                val activeServerUrl by tokenManager.activeServerUrlFlow.collectAsState(initial = "")
+                val tokenManager = remember(context) { ApiClient.getTokenManager(context) }
+                val activeServerUrl by tokenManager.activeServerUrlFlow.collectAsState()
+                val cloudState by NoteSyncManager.cloudStateFlow.collectAsState()
 
                 val netState = when (connectionStatus) {
                     ConnectionStatus.INTRANET -> {
@@ -343,7 +349,7 @@ fun AppShell(
                             ) {
                                 StationeryIcon(name = "link", size = 15.dp, tint = colors.neonBlue)
                                 Text(
-                                    text = "同步通道详情",
+                                    text = "网络线路详情",
                                     color = colors.neonBlue,
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.Bold
@@ -426,8 +432,11 @@ fun AppShell(
                             Button(
                                 onClick = {
                                     NetworkProbeManager.trySwitchToIntranet(context) { success ->
-                                        val statusText = if (success) "已切换至家庭局域网 (内网)" else "未检测到家庭内网服务"
-                                        android.widget.Toast.makeText(context, statusText, android.widget.Toast.LENGTH_SHORT).show()
+                                        if (success) {
+                                            SproutToastController.success("已切换至家庭局域网 (内网)")
+                                        } else {
+                                            SproutToastController.warning("未检测到家庭内网服务")
+                                        }
                                     }
                                 },
                                 enabled = !isProbingRoute,
@@ -446,6 +455,7 @@ fun AppShell(
                         }
                     }
                 }
+                CloudSyncButton(cloudState = cloudState, onClick = onCloudSyncClick)
                 }
                 HorizontalDivider(color = colors.rule, thickness = 1.5.dp)
             }
@@ -455,6 +465,7 @@ fun AppShell(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
+                    .imePadding()
             ) {
                 content()
             }

@@ -3,90 +3,232 @@ package com.sproutmemo.android.ui.note
 import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.viewModelScope
-import com.google.gson.Gson
+import com.sproutmemo.android.data.local.NoteDraftSnapshot
+import com.sproutmemo.android.data.local.NoteDraftStore
 import com.sproutmemo.android.data.remote.ApiClient
-import com.sproutmemo.android.data.remote.model.*
+import com.sproutmemo.android.data.remote.SessionMetadataRepository
+import com.sproutmemo.android.data.remote.model.NoteDto
+import com.sproutmemo.android.data.sync.GraceEnqueueResult
+import com.sproutmemo.android.data.sync.NoteSyncManager
+import com.sproutmemo.android.data.sync.OutboxPayloadCodec
+import com.sproutmemo.android.data.sync.OutboxProgressSnapshot
 import com.sproutmemo.android.ui.components.LocalMediaItem
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import okhttp3.MediaType.Companion.toMediaTypeOrNull
-import okhttp3.MultipartBody
-import okhttp3.RequestBody.Companion.asRequestBody
-import okhttp3.RequestBody.Companion.toRequestBody
-import java.io.File
 
-class NoteEditViewModel(application: Application) : NoteFormViewModel(application, autoSelectDefaults = false) {
-
+class NoteEditViewModel(application: Application) : NoteFormViewModel(
+    application = application,
+    autoSelectDefaults = false,
+    autoLoadInInit = false
+) {
     private val _submitState = MutableStateFlow<CreateNoteState>(CreateNoteState.Idle)
     override val submitState: StateFlow<CreateNoteState> = _submitState
+
+    private val _graceProgress = MutableStateFlow<OutboxProgressSnapshot?>(null)
+    val graceProgress: StateFlow<OutboxProgressSnapshot?> = _graceProgress.asStateFlow()
 
     val noteId = MutableStateFlow("")
     val syncBaseTime = MutableStateFlow("")
     val deleteAttachmentIds = mutableListOf<String>()
+    val hasRestoredEditDraft = MutableStateFlow(false)
 
-    private val gson = Gson()
+    private var loadedNoteId: String? = null
+    private var loadedOutboxTaskId: String? = null
+    private var loadedTargetStudentId: String? = null
+    private var initialServerSnapshot: NoteDraftSnapshot? = null
+    private var manualHandoffSignal: CompletableDeferred<Unit>? = null
 
-    fun loadNote(noteId: String) {
+    override fun resolveDraftScopeKey(): String? {
+        val id = noteId.value.takeIf { it.isNotBlank() } ?: return null
+        val serverKey = NoteDraftStore.buildServerDraftKey(
+            tokenManager.getActiveServerIdSync(),
+            tokenManager.getActiveServerUrlSync()
+        )
+        val userId = tokenManager.getUserIdSync() ?: "anon"
+        return "edit_${serverKey}_${userId}_$id"
+    }
+
+    override fun resolveDeleteAttachmentIds(): List<String> = deleteAttachmentIds.toList()
+    override fun resolveSyncBaseTime(): String = syncBaseTime.value
+
+    override fun computeHasUserContent(): Boolean {
+        val scopeKey = resolveDraftScopeKey() ?: return false
+        if (hasRestoredEditDraft.value) return true
+        val baseline = initialServerSnapshot ?: return false
+        val current = buildDraftSnapshot(scopeKey, hasContent = true) ?: return false
+        return current.copy(updatedAt = 0L) != baseline.copy(updatedAt = 0L)
+    }
+
+    override fun applyDraftSnapshot(snapshot: NoteDraftSnapshot) {
+        super.applyDraftSnapshot(snapshot)
+        deleteAttachmentIds.clear()
+        deleteAttachmentIds.addAll(snapshot.deleteAttachmentIds)
+        syncBaseTime.value = snapshot.syncBaseTime
+    }
+
+    override fun clearDraft(suppressFutureSaves: Boolean) {
+        hasRestoredEditDraft.value = false
+        super.clearDraft(suppressFutureSaves)
+    }
+
+    fun clearSubmitState() {
+        _submitState.value = CreateNoteState.Idle
+    }
+
+    fun requestManualHandoff() {
+        manualHandoffSignal?.complete(Unit)
+    }
+
+    fun loadNote(targetNoteId: String, forceServerReload: Boolean = false, outboxTaskId: String? = null) {
+        if (!forceServerReload && loadedNoteId == targetNoteId && noteId.value == targetNoteId && outboxTaskId == loadedOutboxTaskId) {
+            return
+        }
+        noteId.value = targetNoteId
+        loadedNoteId = targetNoteId
+        loadedOutboxTaskId = outboxTaskId
+        draftPersistenceSuppressed = false
+
         viewModelScope.launch {
+            if (!forceServerReload && !outboxTaskId.isNullOrBlank()) {
+                val outboxTask = NoteSyncManager.getTaskById(outboxTaskId)
+                val upPayload = outboxTask?.let { OutboxPayloadCodec.decodeUpdate(it.payloadJson) }
+                if (outboxTask != null && upPayload != null) {
+                    isHydrating = true
+                    try {
+                        loadedTargetStudentId = outboxTask.targetStudentId
+                        syncBaseTime.value = outboxTask.syncBaseTime ?: ""
+                        selectedStageId.value = upPayload.stageId
+                        selectedSemesterId.value = upPayload.semesterId ?: ""
+                        selectedSubjectId.value = upPayload.subjectId ?: ""
+                        sourceType.value = upPayload.sourceType.ifBlank { "BOOK" }
+                        selectedQuestionSourceId.value = upPayload.questionSourceId ?: ""
+                        paperCategory.value = upPayload.paperCategory ?: "MIDTERM"
+                        sourcePaperName.value = upPayload.sourcePaperName ?: ""
+                        selectedUnitCode.value = (upPayload.unitCode ?: 999).toString()
+                        pageNumber.value = upPayload.pageNumber ?: ""
+                        difficultyStars.value = (upPayload.difficultyStars ?: 3f).toInt()
+                        masteryLevel.value = upPayload.masteryLevel ?: "CLUELESS"
+                        inReviewPool.value = !(upPayload.excludeFromReview ?: false)
+                        auxiliaryText.value = if (upPayload.clearAuxiliaryText) "" else upPayload.auxiliaryText.orEmpty()
+                        answerText.value = if (upPayload.clearAnswerText) "" else upPayload.answerText.orEmpty()
+                        deleteAttachmentIds.clear()
+                        deleteAttachmentIds.addAll(upPayload.deleteAttachmentIds)
+                        localMediaItems.value = NoteOutboxMapper.outboxMediaToLocalItems(outboxTask, upPayload)
+                        loadMetadataSuspend(preserveExistingSelections = true)
+                        if (selectedSemesterId.value.isNotBlank()) {
+                            subjects.value = SessionMetadataRepository.getSemesterSubjects(apiService, selectedSemesterId.value)
+                                ?: emptyList()
+                            if (selectedSubjectId.value.isNotBlank()) {
+                                fetchBooksForSubject(selectedSemesterId.value, selectedSubjectId.value, preserveSelection = true)
+                            }
+                        }
+                    } finally {
+                        isHydrating = false
+                    }
+                    startDraftAutoSave()
+                    return@launch
+                }
+            }
+
+            val scopeKey = resolveDraftScopeKey()
+            val draft = if (!forceServerReload && scopeKey != null) {
+                NoteDraftStore.loadDraft(getApplication(), scopeKey)
+            } else null
+
+            if (draft != null) {
+                applyDraftSnapshot(draft)
+                hasRestoredEditDraft.value = true
+                hasDraftContent.value = true
+                isHydrating = true
+                try {
+                    loadMetadataSuspend(preserveExistingSelections = true)
+                } finally {
+                    isHydrating = false
+                }
+                startDraftAutoSave()
+                return@launch
+            }
+
+            isHydrating = true
             try {
-                val res = apiService.getNoteDetail(noteId)
+                loadMetadataSuspend(preserveExistingSelections = true)
+                val res = apiService.getNoteDetail(targetNoteId)
                 if (res.isSuccessful && res.body()?.code == 200) {
                     val note = res.body()?.data ?: return@launch
-
-                    selectedStageId.value = note.stage_id
-                    selectedSemesterId.value = note.semester_id
-
-                    // Fetch subjects for this semester
-                    val subRes = apiService.getSemesterSubjects(semesterId = note.semester_id)
-                    if (subRes.isSuccessful && subRes.body()?.code == 200) {
-                        subjects.value = subRes.body()?.data?.items ?: emptyList()
+                    applyServerNote(note)
+                    scopeKey?.let { key ->
+                        initialServerSnapshot = buildDraftSnapshot(key, hasContent = true)?.copy(updatedAt = 0L)
                     }
-                    selectedSubjectId.value = note.subject_id
-
-                    // Fetch books for this semester/subject
-                    val bookRes = apiService.getQuestionBooks(semesterId = note.semester_id, subjectId = note.subject_id)
-                    if (bookRes.isSuccessful && bookRes.body()?.code == 200) {
-                        books.value = bookRes.body()?.data?.items ?: emptyList()
-                    }
-
-                    selectedUnitCode.value = note.unit_code ?: ""
-                    sourceType.value = note.source_type
-                    selectedQuestionSourceId.value = note.question_source_id ?: ""
-                    paperCategory.value = note.paper_category ?: "MIDTERM"
-                    sourcePaperName.value = note.source_paper_name ?: ""
-                    selectedUnitCode.value = note.unit_code ?: ""
-                    pageNumber.value = note.page_number ?: ""
-                    difficultyStars.value = note.difficulty_stars
-                    masteryLevel.value = note.mastery_level
-                    inReviewPool.value = note.in_review_pool
-                    auxiliaryText.value = note.auxiliary_text ?: ""
-
-                    // Map remote attachments
-                    val items = note.attachments.sortedBy { it.display_order }.map { att ->
-                        val fullUrl = ApiClient.getFullAttachmentUrl(getApplication(), att.storage_path)
-                        LocalMediaItem(
-                            uri = Uri.parse(fullUrl),
-                            type = when (att.file_type?.uppercase()) {
-                                "VIDEO" -> "video"
-                                "AUDIO" -> "audio"
-                                else -> "image"
-                            },
-                            name = att.title ?: "",
-                            id = att.id,
-                            size = att.file_size
-                        )
-                    }
-                    localMediaItems.value = items
-                    deleteAttachmentIds.clear()
-                    syncBaseTime.value = note.updated_at ?: ""
-                    this@NoteEditViewModel.noteId.value = note.id
+                    hasRestoredEditDraft.value = false
+                    hasDraftContent.value = false
+                    userModifiedForm = false
                 }
             } catch (e: Exception) {
                 e.printStackTrace()
+            } finally {
+                isHydrating = false
             }
+            startDraftAutoSave()
         }
+    }
+
+    private suspend fun applyServerNote(note: NoteDto) {
+        loadedTargetStudentId = note.student_id
+        selectedStageId.value = note.stage_id
+        selectedSemesterId.value = note.semester_id
+        subjects.value = SessionMetadataRepository.getSemesterSubjects(apiService, note.semester_id) ?: emptyList()
+        selectedSubjectId.value = note.subject_id
+        fetchBooksForSubject(note.semester_id, note.subject_id, preserveSelection = true)
+
+        sourceType.value = note.source_type
+        selectedQuestionSourceId.value = note.question_source_id ?: ""
+        paperCategory.value = note.paper_category ?: "MIDTERM"
+        sourcePaperName.value = note.source_paper_name ?: ""
+        selectedUnitCode.value = note.unit_code ?: ""
+        pageNumber.value = note.page_number ?: ""
+        difficultyStars.value = note.difficulty_stars
+        masteryLevel.value = note.mastery_level
+        inReviewPool.value = note.in_review_pool
+        auxiliaryText.value = note.auxiliary_text ?: ""
+        answerText.value = note.answer_text ?: ""
+
+        val items = note.attachments.sortedBy { it.display_order }.map { att ->
+            val fullUrl = ApiClient.getFullAttachmentUrl(getApplication(), att.storage_path)
+            val parsedUri = Uri.parse(fullUrl)
+            LocalMediaItem(
+                uri = parsedUri,
+                type = when (att.file_type?.uppercase()) {
+                    "VIDEO" -> "video"
+                    "AUDIO" -> "audio"
+                    else -> "image"
+                },
+                name = att.title ?: "",
+                id = att.id,
+                size = att.file_size,
+                roleId = att.role_id ?: att.role?.id ?: defaultAttachmentRoleId(),
+                localKey = "att-${att.id}",
+                originalUri = parsedUri,
+                remoteStoragePath = att.storage_path
+            )
+        }
+        localMediaItems.value = items
+        normalizeLocalMediaOrder()
+        deleteAttachmentIds.clear()
+        syncBaseTime.value = note.updated_at ?: ""
+        noteId.value = note.id
+    }
+
+    fun discardDraftAndReloadFromServer() {
+        val id = noteId.value
+        if (id.isBlank()) return
+        clearDraft()
+        loadedOutboxTaskId = null
+        loadNote(id, forceServerReload = true, outboxTaskId = null)
     }
 
     override fun removeMediaItem(index: Int) {
@@ -95,201 +237,93 @@ class NoteEditViewModel(application: Application) : NoteFormViewModel(applicatio
             val removed = current.removeAt(index)
             localMediaItems.value = current
             removed.id?.let { id ->
-                deleteAttachmentIds.add(id)
+                if (id !in deleteAttachmentIds) deleteAttachmentIds.add(id)
+            }
+            pruneUnusedDraftMedia()
+            scheduleDraftSave()
+        }
+    }
+
+    override fun submitNote() = submitNote(force = false)
+
+    fun submitNote(force: Boolean) {
+        if (_submitState.value is CreateNoteState.Submitting) return
+        val fieldError = validateFields()
+        if (fieldError != null) {
+            _submitState.value = CreateNoteState.Error(fieldError)
+            return
+        }
+        validateNoteElementsError()?.let { err ->
+            _submitState.value = CreateNoteState.Error(err)
+            return
+        }
+
+        val handoffSignal = CompletableDeferred<Unit>()
+        manualHandoffSignal = handoffSignal
+        _graceProgress.value = null
+        _submitState.value = CreateNoteState.Submitting
+
+        viewModelScope.launch {
+            try {
+                val task = withContext(Dispatchers.IO) {
+                    NoteOutboxMapper.buildUpdateOutboxTask(
+                        context = getApplication(),
+                        editVm = this@NoteEditViewModel,
+                        compressor = compressor,
+                        force = force,
+                        targetStudentIdHint = loadedTargetStudentId,
+                        existingTaskId = loadedOutboxTaskId
+                    )
+                }
+
+                when (val result = NoteSyncManager.enqueueAndAwaitGrace(
+                    context = getApplication(),
+                    task = task,
+                    onProgress = { snap -> _graceProgress.value = snap },
+                    manualHandoffSignal = handoffSignal
+                )) {
+                    is GraceEnqueueResult.SyncedImmediately -> {
+                        clearDraft(suppressFutureSaves = true)
+                        _submitState.value = CreateNoteState.Success
+                    }
+                    is GraceEnqueueResult.HandedOffToBackground -> {
+                        clearDraft(suppressFutureSaves = true)
+                        _submitState.value = CreateNoteState.HandedOff(isWaitingWifi = false)
+                    }
+                    is GraceEnqueueResult.WaitingWifi -> {
+                        clearDraft(suppressFutureSaves = true)
+                        _submitState.value = CreateNoteState.HandedOff(isWaitingWifi = true)
+                    }
+                    is GraceEnqueueResult.Conflict -> {
+                        _submitState.value = CreateNoteState.Conflict(result.message)
+                    }
+                    is GraceEnqueueResult.PermanentError -> {
+                        _submitState.value = CreateNoteState.Error(result.message)
+                    }
+                }
+            } catch (e: Exception) {
+                _submitState.value = CreateNoteState.Error("保存失败: ${e.localizedMessage}")
+            } finally {
+                _graceProgress.value = null
+                manualHandoffSignal = null
             }
         }
     }
 
-    override fun submitNote() {
-        if (_submitState.value is CreateNoteState.Submitting) return
-
-        if (selectedStageId.value.isBlank()) {
-            _submitState.value = CreateNoteState.Error("请选择学习阶段")
-            return
-        }
-        if (selectedSemesterId.value.isBlank()) {
-            _submitState.value = CreateNoteState.Error("请选择学期")
-            return
-        }
-        if (selectedSubjectId.value.isBlank()) {
-            _submitState.value = CreateNoteState.Error("请选择学科")
-            return
-        }
-
+    private fun validateFields(): String? {
+        if (selectedStageId.value.isBlank()) return "请选择学习阶段"
+        if (selectedSemesterId.value.isBlank()) return "请选择学期"
+        if (selectedSubjectId.value.isBlank()) return "请选择学科"
         if (sourceType.value == "BOOK") {
-            if (selectedQuestionSourceId.value.isBlank()) {
-                _submitState.value = CreateNoteState.Error("请选择关联的已存习题册")
-                return
-            }
-            if (selectedUnitCode.value.isBlank()) {
-                _submitState.value = CreateNoteState.Error("请选择章节单元")
-                return
-            }
-            if (pageNumber.value.isBlank()) {
-                _submitState.value = CreateNoteState.Error("请输入页码")
-                return
-            }
-            if (!pageNumber.value.any { it.isDigit() }) {
-                _submitState.value = CreateNoteState.Error("页码格式不正确，必须包含数字数值")
-                return
-            }
+            if (selectedQuestionSourceId.value.isBlank()) return "请选择关联的已存习题册"
+            if (selectedUnitCode.value.isBlank()) return "请选择章节单元"
+            if (pageNumber.value.isBlank()) return "请输入页码"
+            if (!pageNumber.value.any { it.isDigit() }) return "页码格式不正确，必须包含数字数值"
         } else {
-            if (paperCategory.value.isBlank()) {
-                _submitState.value = CreateNoteState.Error("请选择试卷分类")
-                return
-            }
-            if (selectedUnitCode.value.isBlank()) {
-                _submitState.value = CreateNoteState.Error("请选择章节单元")
-                return
-            }
-            if (sourcePaperName.value.isBlank()) {
-                _submitState.value = CreateNoteState.Error("请输入自定义来源/试卷名称")
-                return
-            }
+            if (paperCategory.value.isBlank()) return "请选择试卷分类"
+            if (selectedUnitCode.value.isBlank()) return "请选择章节单元"
+            if (sourcePaperName.value.isBlank()) return "请输入自定义来源/试卷名称"
         }
-
-        viewModelScope.launch {
-            _submitState.value = CreateNoteState.Submitting
-            try {
-                val res = withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    val fields = mutableMapOf<String, okhttp3.RequestBody>()
-                    fun addField(key: String, value: String) {
-                        fields[key] = value.toRequestBody("text/plain".toMediaTypeOrNull())
-                    }
-
-                    addField("stage_id", selectedStageId.value)
-                    addField("semester_id", selectedSemesterId.value)
-                    addField("subject_id", selectedSubjectId.value)
-                    addField("source_type", sourceType.value)
-                    addField("difficulty_stars", difficultyStars.value.toString())
-                    addField("mastery_level", masteryLevel.value)
-                    addField("exclude_from_review", (!inReviewPool.value).toString())
-                    if (auxiliaryText.value.isNotBlank()) addField("auxiliary_text", auxiliaryText.value)
-
-                    if (sourceType.value == "BOOK") {
-                        addField("question_source_id", selectedQuestionSourceId.value)
-                        addField("unit_code", selectedUnitCode.value)
-                        addField("page_number", pageNumber.value.trim())
-                    } else {
-                        addField("paper_category", paperCategory.value)
-                        addField("unit_code", selectedUnitCode.value)
-                        addField("source_paper_name", sourcePaperName.value.trim())
-                    }
-
-                    addField("sync_base_time", syncBaseTime.value)
-                    addField("force", "false")
-
-                    val parts = mutableListOf<MultipartBody.Part>()
-
-                    // Add deleted attachments
-                    deleteAttachmentIds.forEach { id ->
-                        parts.add(MultipartBody.Part.createFormData("delete_attachment_ids", id))
-                    }
-
-                    // Add existing remaining attachments metadata (including any rotation degrees)
-                    val remainingMeta = mutableListOf<Map<String, Any>>()
-                    var sortOrderCounter = 0
-                    localMediaItems.value.forEach { item ->
-                        if (item.id != null) {
-                            remainingMeta.add(mapOf(
-                                "id" to item.id,
-                                "title" to item.name,
-                                "sort_order" to sortOrderCounter++,
-                                "rotation" to item.rotation.toInt()
-                            ))
-                        }
-                    }
-                    val attachmentMetaJson = gson.toJson(remainingMeta)
-                    addField("attachment_metadata", attachmentMetaJson)
-
-                    // Upload new attachments (where id is null)
-                    val itemsToUpload = localMediaItems.value.filter { it.id == null }
-                    itemsToUpload.forEach { item ->
-                        val compressedFile: File? = when (item.type) {
-                            "image" -> {
-                                val cUri = item.compressedUri
-                                if (cUri != null && cUri.scheme == "file" && item.rotation % 360f == 0f) {
-                                    val file = File(cUri.path ?: "")
-                                    if (file.exists()) file else compressor.compressImage(item.uri, item.rotation)
-                                } else {
-                                    compressor.compressImage(item.uri, item.rotation)
-                                }
-                            }
-                            "video" -> {
-                                val cUri = item.compressedUri
-                                if (cUri != null && cUri.scheme == "file") {
-                                    val file = File(cUri.path ?: "")
-                                    if (file.exists()) file else compressor.compressVideo(item.uri, selectedVideoResolution.value)
-                                } else {
-                                    compressor.compressVideo(item.uri, selectedVideoResolution.value)
-                                }
-                            }
-                            else -> {
-                                val cUri = item.compressedUri
-                                if (cUri != null && cUri.scheme == "file") {
-                                    val file = File(cUri.path ?: "")
-                                    if (file.exists()) file else {
-                                        val cacheDir = getApplication<Application>().cacheDir
-                                        val tempFile = File(cacheDir, "AUD_${System.currentTimeMillis()}.m4a")
-                                        getApplication<Application>().contentResolver.openInputStream(item.uri)?.use { input ->
-                                            tempFile.outputStream().use { output -> input.copyTo(output) }
-                                        }
-                                        tempFile
-                                    }
-                                } else {
-                                    val cacheDir = getApplication<Application>().cacheDir
-                                    val tempFile = File(cacheDir, "AUD_${System.currentTimeMillis()}.m4a")
-                                    getApplication<Application>().contentResolver.openInputStream(item.uri)?.use { input ->
-                                        tempFile.outputStream().use { output -> input.copyTo(output) }
-                                    }
-                                    tempFile
-                                }
-                            }
-                        }
-
-                        if (compressedFile != null && compressedFile.exists()) {
-                            val (partName, mimeType) = when (item.type) {
-                                "video" -> Pair("videos", "video/mp4")
-                                "audio" -> Pair("audios", "audio/aac")
-                                else -> Pair("images", "image/jpeg")
-                            }
-                            val reqBody = compressedFile.asRequestBody(mimeType.toMediaTypeOrNull())
-                            parts.add(MultipartBody.Part.createFormData(partName, compressedFile.name, reqBody))
-                        }
-                    }
-
-                    itemsToUpload.filter { it.type == "image" }.forEach { item ->
-                        parts.add(MultipartBody.Part.createFormData("image_titles", item.name))
-                    }
-                    itemsToUpload.filter { it.type == "audio" }.forEach { item ->
-                        parts.add(MultipartBody.Part.createFormData("audio_titles", item.name))
-                    }
-                    itemsToUpload.filter { it.type == "video" }.forEach { item ->
-                        parts.add(MultipartBody.Part.createFormData("video_titles", item.name))
-                    }
-
-                    apiService.updateNote(noteId.value, fields, parts)
-                }
-
-                if (res.isSuccessful && res.body()?.code == 200) {
-                    _submitState.value = CreateNoteState.Success
-                } else {
-                    val rawError = res.errorBody()?.string()
-                    val errorMsg = try {
-                        if (!rawError.isNullOrEmpty()) {
-                            val json = gson.fromJson(rawError, Map::class.java)
-                            (json["msg"] as? String) ?: (json["detail"] as? String) ?: "保存失败 (${res.code()})"
-                        } else {
-                            res.body()?.msg ?: "保存失败 (${res.code()})"
-                        }
-                    } catch (e: Exception) {
-                        "保存失败 (${res.code()})"
-                    }
-                    _submitState.value = CreateNoteState.Error(errorMsg)
-                }
-            } catch (e: Exception) {
-                _submitState.value = CreateNoteState.Error("网络请求失败: ${e.localizedMessage}")
-            }
-        }
+        return null
     }
 }

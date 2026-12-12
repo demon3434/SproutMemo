@@ -1,6 +1,8 @@
 import { ref, onMounted, computed, inject, watch, onUnmounted } from 'vue';
 import { api } from '../services/api.js';
 import { showConfirm, showAlert } from '../services/dialog.js';
+import { resolveChildCurrentSemester } from '../utils/semester.js';
+import { createOutsideClickGuard } from '../composables/useBackdropClose.js';
 
 export function useNoteList() {
   const currentUser = inject('currentUser');
@@ -63,7 +65,7 @@ export function useNoteList() {
   const detailKey = ref(0);
 
   const filteredSemesters = computed(() => {
-    if (!tempStageId.value) return [];
+    if (!tempStageId.value) return allSemesters.value;
     return allSemesters.value.filter(sem => sem.stage_id === tempStageId.value);
   });
 
@@ -101,11 +103,13 @@ export function useNoteList() {
     }
   }
 
-  async function fetchSubjectsForTemp() {
+  async function fetchSubjectsForTemp({ preserveSelection = false } = {}) {
     subjects.value = [];
-    tempSubjectId.value = '';
-    availableBooks.value = [];
-    tempBookId.value = '';
+    if (!preserveSelection) {
+      tempSubjectId.value = '';
+      availableBooks.value = [];
+      tempBookId.value = '';
+    }
 
     if (!tempSemesterId.value) {
       try {
@@ -130,9 +134,11 @@ export function useNoteList() {
     }
   }
 
-  async function fetchBooksForTemp() {
+  async function fetchBooksForTemp({ preserveSelection = false } = {}) {
     availableBooks.value = [];
-    tempBookId.value = '';
+    if (!preserveSelection) {
+      tempBookId.value = '';
+    }
 
     if (!tempSemesterId.value || !tempSubjectId.value || !currentStudentId.value) return;
     try {
@@ -143,12 +149,12 @@ export function useNoteList() {
     }
   }
 
-  function onTempStageChange() {
+  async function onTempStageChange() {
     tempSemesterId.value = '';
     tempSubjectId.value = '';
     tempBookId.value = '';
-    subjects.value = [];
     availableBooks.value = [];
+    await fetchSubjectsForTemp();
   }
 
   async function onTempSemesterChange() {
@@ -215,62 +221,102 @@ export function useNoteList() {
     }
   }
 
-  function toggleFilterCard() {
+  const filterPairs = [
+    [tempStageId, selectedStageId, ''],
+    [tempSemesterId, selectedSemesterId, ''],
+    [tempSubjectId, selectedSubjectId, ''],
+    [tempUnitCode, selectedUnitCode, ''],
+    [tempMastery, selectedMastery, ''],
+    [tempDifficulty, selectedDifficulty, ''],
+    [tempSourceType, sourceType, 'ALL'],
+    [tempBookId, selectedBookId, ''],
+    [tempPaperCategory, selectedPaperCategory, '']
+  ];
+
+  function clearFilterValues() {
+    filterPairs.forEach(([tempRef, selectedRef, defaultVal]) => {
+      tempRef.value = defaultVal;
+      selectedRef.value = defaultVal;
+    });
+    searchQuery.value = '';
+    subjects.value = [];
+    availableBooks.value = [];
+  }
+
+  async function resolveTargetChildProfile() {
+    if (currentUser.value?.role === 'STUDENT') {
+      try {
+        const meRes = await api.get('/auth/me');
+        if (meRes.ok) {
+          const meData = (await meRes.json()).data;
+          if (meData) return meData;
+        }
+      } catch (err) {
+        console.error(err);
+      }
+      return currentUser.value;
+    }
+
+    if (currentUser.value?.role === 'PARENT') {
+      let list = currentUser.value?.bound_students || [];
+      try {
+        const childrenRes = await api.get('/parent/children');
+        if (childrenRes.ok) {
+          list = (await childrenRes.json()).data?.items || list;
+        }
+      } catch (err) {
+        console.error(err);
+      }
+      if (!activeChildId.value && list.length > 0) {
+        activeChildId.value = list[0].id;
+      }
+      return list.find(c => String(c.id) === String(activeChildId.value)) || list[0] || null;
+    }
+
+    return null;
+  }
+
+  async function applyDefaultChildFilters() {
+    clearFilterValues();
+    const targetChild = await resolveTargetChildProfile();
+    const matchedSem = resolveChildCurrentSemester(allSemesters.value, targetChild);
+    if (matchedSem) {
+      selectedStageId.value = matchedSem.stage_id || '';
+      tempStageId.value = matchedSem.stage_id || '';
+      selectedSemesterId.value = matchedSem.id;
+      tempSemesterId.value = matchedSem.id;
+    }
+    await fetchSubjectsForTemp();
+  }
+
+  async function toggleFilterCard() {
     if (!isFilterExpanded.value) {
-      tempStageId.value = selectedStageId.value;
-      tempSemesterId.value = selectedSemesterId.value;
-      tempSubjectId.value = selectedSubjectId.value;
-      tempUnitCode.value = selectedUnitCode.value;
-      tempMastery.value = selectedMastery.value;
-      tempDifficulty.value = selectedDifficulty.value;
-      tempSourceType.value = sourceType.value;
-      tempBookId.value = selectedBookId.value;
-      tempPaperCategory.value = selectedPaperCategory.value;
+      filterPairs.forEach(([tempRef, selectedRef]) => {
+        tempRef.value = selectedRef.value;
+      });
       isFilterExpanded.value = true;
+      await fetchSubjectsForTemp({ preserveSelection: true });
+      if (tempSemesterId.value && tempSubjectId.value) {
+        await fetchBooksForTemp({ preserveSelection: true });
+      } else {
+        availableBooks.value = [];
+      }
     } else {
       isFilterExpanded.value = false;
     }
   }
 
-  function resetFilters() {
-    tempStageId.value = '';
-    tempSemesterId.value = '';
-    tempSubjectId.value = '';
-    tempUnitCode.value = '';
-    tempMastery.value = '';
-    tempDifficulty.value = '';
-    tempSourceType.value = 'ALL';
-    tempBookId.value = '';
-    tempPaperCategory.value = '';
-
-    selectedStageId.value = '';
-    selectedSemesterId.value = '';
-    selectedSubjectId.value = '';
-    selectedUnitCode.value = '';
-    selectedMastery.value = '';
-    selectedDifficulty.value = '';
-    sourceType.value = 'ALL';
-    selectedBookId.value = '';
-    selectedPaperCategory.value = '';
-    searchQuery.value = '';
-
-    subjects.value = [];
-    availableBooks.value = [];
-
+  async function resetFilters() {
+    clearFilterValues();
+    await fetchSubjectsForTemp();
     currentPage.value = 1;
-    fetchNotes();
+    await fetchNotes();
   }
 
   function applyFilters() {
-    selectedStageId.value = tempStageId.value;
-    selectedSemesterId.value = tempSemesterId.value;
-    selectedSubjectId.value = tempSubjectId.value;
-    selectedUnitCode.value = tempUnitCode.value;
-    selectedMastery.value = tempMastery.value;
-    selectedDifficulty.value = tempDifficulty.value;
-    sourceType.value = tempSourceType.value;
-    selectedBookId.value = tempBookId.value;
-    selectedPaperCategory.value = tempPaperCategory.value;
+    filterPairs.forEach(([tempRef, selectedRef]) => {
+      selectedRef.value = tempRef.value;
+    });
 
     isFilterExpanded.value = false;
     currentPage.value = 1;
@@ -281,24 +327,26 @@ export function useNoteList() {
     isFilterExpanded.value = false;
   }
 
-  function handleOutsideClick(e) {
-    const wrapper = document.querySelector('.popover-filter-wrapper');
-    if (wrapper && !wrapper.contains(e.target)) {
-      closeFilterPopover();
-    }
-  }
+  const filterOutsideGuard = createOutsideClickGuard(
+    () => document.querySelector('.popover-filter-wrapper'),
+    closeFilterPopover
+  );
+
+  let isInitialized = false;
 
   watch(currentStudentId, async (newVal, oldVal) => {
-    if (newVal !== oldVal) {
-      await resetFilters();
+    if (isInitialized && newVal && newVal !== oldVal) {
+      await applyDefaultChildFilters();
+      currentPage.value = 1;
+      await fetchNotes();
     }
   });
 
   watch(isFilterExpanded, (newVal) => {
     if (newVal) {
-      document.addEventListener('click', handleOutsideClick);
+      filterOutsideGuard.attach();
     } else {
-      document.removeEventListener('click', handleOutsideClick);
+      filterOutsideGuard.detach();
     }
   });
 
@@ -376,16 +424,18 @@ export function useNoteList() {
 
   onMounted(async () => {
     await loadFilters();
-    await fetchSubjectsForTemp();
+    await applyDefaultChildFilters();
+    isInitialized = true;
     await fetchNotes();
   });
 
   onUnmounted(() => {
-    document.removeEventListener('click', handleOutsideClick);
+    filterOutsideGuard.detach();
   });
 
   return {
     currentUser,
+    activeChildId,
     isFilterExpanded,
     activeStages,
     subjects,

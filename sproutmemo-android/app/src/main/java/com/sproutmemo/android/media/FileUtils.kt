@@ -7,6 +7,7 @@ import android.graphics.Matrix
 import android.media.ExifInterface
 import android.net.Uri
 import android.util.Log
+import com.sproutmemo.android.data.local.StorageDirs
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -25,7 +26,7 @@ object FileUtils {
         return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
     }
 
-    private fun openUriStream(context: Context, uri: Uri): InputStream? {
+    fun openUriStream(context: Context, uri: Uri, authToken: String? = null): InputStream? {
         val scheme = uri.scheme?.lowercase()
         return when (scheme) {
             "http", "https" -> {
@@ -33,6 +34,9 @@ object FileUtils {
                     connectTimeout = 10_000
                     readTimeout = 15_000
                     doInput = true
+                    if (!authToken.isNullOrBlank()) {
+                        setRequestProperty("Authorization", "Bearer $authToken")
+                    }
                 }
                 conn.inputStream
             }
@@ -44,11 +48,11 @@ object FileUtils {
         }
     }
 
-    private fun readExifTransformMatrix(context: Context, uri: Uri): Matrix {
+    fun readExifTransformMatrix(context: Context, uri: Uri, authToken: String? = null): Matrix {
         val matrix = Matrix()
         var stream: InputStream? = null
         try {
-            stream = openUriStream(context, uri) ?: return matrix
+            stream = openUriStream(context, uri, authToken) ?: return matrix
             val exif = ExifInterface(stream)
             val orientation = exif.getAttributeInt(
                 ExifInterface.TAG_ORIENTATION,
@@ -77,7 +81,48 @@ object FileUtils {
         return matrix
     }
 
-    fun compressImage(context: Context, inputUri: Uri, rotationDegrees: Float = 0f): File? {
+    fun compressBitmapToJpeg(
+        bitmap: Bitmap,
+        outputFile: File,
+        maxBytes: Long = 1024L * 1024L
+    ): File? {
+        return try {
+            outputFile.parentFile?.let { if (!it.exists()) it.mkdirs() }
+            var working = bitmap
+            val maxEdge = 1920f
+            if (working.width > maxEdge || working.height > maxEdge) {
+                val scale = if (working.width > working.height) maxEdge / working.width else maxEdge / working.height
+                val targetW = (working.width * scale).roundToInt().coerceAtLeast(1)
+                val targetH = (working.height * scale).roundToInt().coerceAtLeast(1)
+                working = Bitmap.createScaledBitmap(working, targetW, targetH, true)
+            }
+            var quality = 90
+            do {
+                FileOutputStream(outputFile).use { outputStream ->
+                    working.compress(Bitmap.CompressFormat.JPEG, quality, outputStream)
+                    outputStream.flush()
+                }
+                if (outputFile.length() <= maxBytes) {
+                    break
+                }
+                quality -= 5
+            } while (quality >= 60)
+            if (working !== bitmap) {
+                working.recycle()
+            }
+            if (outputFile.exists() && outputFile.length() > 0L) outputFile else null
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to compress bitmap to JPEG", e)
+            null
+        }
+    }
+
+    fun compressImage(
+        context: Context,
+        inputUri: Uri,
+        rotationDegrees: Float = 0f,
+        outputDir: File? = null
+    ): File? {
         var inputStream: InputStream? = null
         try {
             val isRemote = inputUri.scheme == "http" || inputUri.scheme == "https"
@@ -85,7 +130,7 @@ object FileUtils {
             var tempDownloadedFile: File? = null
 
             if (isRemote) {
-                tempDownloadedFile = File(context.cacheDir, "DL_${System.nanoTime()}.tmp")
+                tempDownloadedFile = File(StorageDirs.userMediaCacheDir(context), "DL_${System.nanoTime()}.tmp")
                 openUriStream(context, inputUri)?.use { input ->
                     FileOutputStream(tempDownloadedFile).use { output ->
                         input.copyTo(output)
@@ -161,25 +206,13 @@ object FileUtils {
                 }
 
                 // 6. Compress into JPEG file <= 1MB
-                val cacheDir = context.cacheDir
-                val compressedFile = File(cacheDir, "IMG_${System.nanoTime()}.jpg")
-
-                var quality = 90
-                var fileLength: Long
-                do {
-                    FileOutputStream(compressedFile).use { outputStream ->
-                        bitmap.compress(Bitmap.CompressFormat.JPEG, quality, outputStream)
-                        outputStream.flush()
-                    }
-                    fileLength = compressedFile.length()
-                    if (fileLength <= 1024 * 1024) {
-                        break
-                    }
-                    quality -= 5
-                } while (quality >= 60)
-
+                val targetDir = (outputDir ?: StorageDirs.userMediaCacheDir(context)).apply {
+                    if (!exists()) mkdirs()
+                }
+                val compressedFile = File(targetDir, "IMG_${System.nanoTime()}.jpg")
+                val result = compressBitmapToJpeg(bitmap, compressedFile)
                 bitmap.recycle()
-                return compressedFile
+                return result
             } finally {
                 tempDownloadedFile?.delete()
             }

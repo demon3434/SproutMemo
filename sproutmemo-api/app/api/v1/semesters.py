@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from pydantic import BaseModel
 from fastapi import APIRouter, Depends
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from app.db.session import get_db
 from app.models.user import User
@@ -146,8 +146,12 @@ def list_semesters(
     from app.models.system import Stage
     # Outer join with Stage to sort by Stage's sort_order first, then Semester's sort_order
     # Filter out soft-deleted semesters AND soft-deleted stages
-    query = db.query(Semester).outerjoin(Stage, Semester.stage_id == Stage.id)\
+    query = (
+        db.query(Semester)
+        .options(joinedload(Semester.stage))
+        .outerjoin(Stage, Semester.stage_id == Stage.id)
         .filter(Semester.is_deleted == False)
+    )
     
     if only_active:
         query = query.filter(Semester.is_active == True)
