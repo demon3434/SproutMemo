@@ -76,6 +76,12 @@
                 <span v-if="!isSidebarCollapsed">语音模型管理</span>
               </li>
             </router-link>
+            <router-link to="/app-update" custom v-slot="{ navigate, isActive }">
+              <li class="sidebar-subitem" :class="{ active: isActive }" @click="navigate">
+                <span class="menu-icon"><AppIcon name="smartphone" :size="18" /></span>
+                <span v-if="!isSidebarCollapsed">客户端更新</span>
+              </li>
+            </router-link>
             <router-link to="/backup" custom v-slot="{ navigate, isActive }">
               <li class="sidebar-subitem" :class="{ active: isActive }" @click="navigate">
                 <span class="menu-icon"><AppIcon name="database" :size="18" /></span>
@@ -180,6 +186,10 @@
               <AppIcon name="palette" :size="16" />
               <span>系统设置</span>
             </div>
+            <div class="dropdown-popup-item" @click="openAppDownloadModal">
+              <AppIcon name="download" :size="16" />
+              <span>下载 Android 客户端</span>
+            </div>
             <div class="dropdown-popup-divider"></div>
             <div class="dropdown-popup-item logout" @click="logout">
               <AppIcon name="logout" :size="16" />
@@ -205,6 +215,12 @@
         <router-view />
       </div>
     </main>
+
+    <AppDownloadModal
+      v-model="showAppDownloadModal"
+      :is-admin="currentUser.role === 'ADMIN'"
+      @go-manage="router.push('/app-update')"
+    />
   </div>
 </template>
 
@@ -215,6 +231,7 @@ import { api, tokens } from './services/api.js';
 import { applyTheme } from './utils/theme.js';
 import AppIcon from './components/AppIcon.vue';
 import StationerySelect from './components/StationerySelect.vue';
+import AppDownloadModal from './components/appupdate/AppDownloadModal.vue';
 
 const router = useRouter();
 const route = useRoute();
@@ -224,6 +241,7 @@ const currentUser = ref(null);
 const activeChildId = ref('');
 const isSidebarCollapsed = ref(false);
 const showUserDropdown = ref(false);
+const showAppDownloadModal = ref(false);
 
 const semestersList = ref([]);
 const subjectsList = ref([]);
@@ -262,6 +280,11 @@ function goToPassword() {
 function goToSystemSettings() {
   showUserDropdown.value = false;
   router.push('/settings');
+}
+
+function openAppDownloadModal() {
+  showUserDropdown.value = false;
+  showAppDownloadModal.value = true;
 }
 
 const brandJustify = computed(() => {

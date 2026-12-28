@@ -918,5 +918,83 @@
       }
     ],
     "fallback": "⚠️"
+  },
+  "smartphone": {
+    "paths": [
+      {
+        "tag": "rect",
+        "x": 5,
+        "y": 2,
+        "width": 14,
+        "height": 20,
+        "rx": 2
+      },
+      {
+        "d": "M12 18h.01"
+      }
+    ],
+    "fallback": "📱"
+  },
+  "download": {
+    "paths": [
+      {
+        "d": "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"
+      },
+      {
+        "tag": "polyline",
+        "points": "7 10 12 15 17 10"
+      },
+      {
+        "d": "M12 15V3"
+      }
+    ],
+    "fallback": "⬇️"
+  },
+  "upload": {
+    "paths": [
+      {
+        "d": "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"
+      },
+      {
+        "tag": "polyline",
+        "points": "17 8 12 3 7 8"
+      },
+      {
+        "d": "M12 3v12"
+      }
+    ],
+    "fallback": "⬆️"
+  },
+  "qrcode": {
+    "paths": [
+      {
+        "tag": "rect",
+        "x": 3,
+        "y": 3,
+        "width": 7,
+        "height": 7,
+        "rx": 1
+      },
+      {
+        "tag": "rect",
+        "x": 14,
+        "y": 3,
+        "width": 7,
+        "height": 7,
+        "rx": 1
+      },
+      {
+        "tag": "rect",
+        "x": 3,
+        "y": 14,
+        "width": 7,
+        "height": 7,
+        "rx": 1
+      },
+      {
+        "d": "M14 14h3v3h-3zM18 18h3v3h-3zM14 20h1M20 14v1"
+      }
+    ],
+    "fallback": "📲"
   }
 }

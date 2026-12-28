@@ -293,6 +293,11 @@ fun SettingsScreen(
 
         Spacer(modifier = Modifier.height(12.dp))
 
+        // 5b. Check app self-update
+        SettingsAppUpdateCard()
+
+        Spacer(modifier = Modifier.height(12.dp))
+
         // 6. System Diagnostics (Always Last!)
         StationeryCard(
             modifier = Modifier

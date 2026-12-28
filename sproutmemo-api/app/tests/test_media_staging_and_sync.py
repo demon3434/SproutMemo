@@ -428,3 +428,65 @@ def test_commit_atomicity_rollback_conflict_rotate_delete_and_legacy_idempotency
     )
     assert leg1.status_code == 200 and leg2.status_code == 200
     assert leg1.json()["data"]["id"] == leg2.json()["data"]["id"]
+
+
+def test_client_media_id_length_validation_parity(client, staging_env):
+    img_bytes = _make_png_bytes((50, 100, 150))
+    img_sha = hashlib.sha256(img_bytes).hexdigest()
+    id_36 = str(uuid.uuid4())
+    id_64 = "a" * 64
+    id_65 = "b" * 65
+
+    # Single upload rejects empty and > 64-char client_media_id with HTTP 400
+    for bad_id in ("", id_65):
+        res = client.post(
+            "/api/v1/media/upload",
+            data={"client_media_id": bad_id, "file_type": "IMAGE", "sha256": img_sha},
+            files={"file": ("v.png", io.BytesIO(img_bytes), "image/png")},
+            headers=staging_env["headers_a"],
+        )
+        assert res.status_code == 400, f"expected 400 for len={len(bad_id)}, got {res.status_code}: {res.text}"
+
+    # Single upload accepts 36-char UUID and 64-char identifier
+    for good_id in (id_36, id_64):
+        res = client.post(
+            "/api/v1/media/upload",
+            data={"client_media_id": good_id, "file_type": "IMAGE", "sha256": img_sha},
+            files={"file": ("v.png", io.BytesIO(img_bytes), "image/png")},
+            headers=staging_env["headers_a"],
+        )
+        assert res.status_code == 200, f"expected 200 for len={len(good_id)}, got {res.status_code}: {res.text}"
+
+    # /media/check and /media/chunks/init match the same 1..64 contract
+    for endpoint, extra in (
+        ("/api/v1/media/check", {}),
+        ("/api/v1/media/chunks/init", {"total_chunks": 1}),
+    ):
+        bad = client.post(
+            endpoint,
+            json={
+                "client_media_id": id_65,
+                "sha256": img_sha,
+                "file_size": len(img_bytes),
+                "file_type": "IMAGE",
+                "original_name": "v.png",
+                **extra,
+            },
+            headers=staging_env["headers_a"],
+        )
+        assert bad.status_code == 400
+
+        for good_id in (id_36, id_64):
+            ok_res = client.post(
+                endpoint,
+                json={
+                    "client_media_id": good_id,
+                    "sha256": img_sha,
+                    "file_size": len(img_bytes),
+                    "file_type": "IMAGE",
+                    "original_name": "v.png",
+                    **extra,
+                },
+                headers=staging_env["headers_a"],
+            )
+            assert ok_res.status_code == 200

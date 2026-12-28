@@ -65,16 +65,34 @@
           <AppIcon name="sprout" :size="18" />
           <span>{{ loggingIn ? '正在翻开错题本...' : '翻开我的错题本' }}</span>
         </button>
+
+        <button
+          v-if="latestApp?.has_release"
+          type="button"
+          class="app-download-entry"
+          @click="showDownloadModal = true"
+        >
+          <AppIcon name="smartphone" :size="16" />
+          <span>下载 Android 客户端</span>
+          <span class="app-ver-pill">v{{ latestApp.version_name }}</span>
+        </button>
       </form>
     </div>
+
+    <AppDownloadModal
+      v-model="showDownloadModal"
+      :initial-release="latestApp"
+    />
   </div>
 </template>
 
 <script setup>
-import { ref, inject } from 'vue';
+import { ref, inject, onMounted } from 'vue';
 import { useRouter } from 'vue-router';
 import { api, tokens } from '../services/api.js';
+import { fetchPublicLatestApp } from '../services/appUpdate.js';
 import AppIcon from '../components/AppIcon.vue';
+import AppDownloadModal from '../components/appupdate/AppDownloadModal.vue';
 
 const router = useRouter();
 const refreshAuth = inject('refreshAuth');
@@ -83,6 +101,17 @@ const username = ref('');
 const password = ref('');
 const errorMsg = ref('');
 const loggingIn = ref(false);
+const latestApp = ref(null);
+const showDownloadModal = ref(false);
+
+onMounted(async () => {
+  try {
+    const data = await fetchPublicLatestApp();
+    if (data?.has_release) latestApp.value = data;
+  } catch {
+    // 登录页静默探测失败不打扰用户
+  }
+});
 
 async function handleLogin() {
   errorMsg.value = '';
@@ -231,5 +260,40 @@ async function handleLogin() {
   margin-top: var(--space-xs);
   min-height: 50px;
   font-size: 16px;
+}
+
+.app-download-entry {
+  margin-top: 14px;
+  width: 100%;
+  min-height: 40px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 6px 14px;
+  border-radius: var(--radius-input);
+  border: 1.5px dashed var(--border);
+  background: var(--color-paper-2);
+  color: var(--text-main);
+  font-size: 13.5px;
+  font-weight: 800;
+  cursor: pointer;
+  transition: border-color 0.2s ease, background 0.2s ease, color 0.2s ease;
+}
+
+.app-download-entry:hover {
+  border-color: var(--primary);
+  background: var(--primary-light);
+  color: var(--primary);
+}
+
+.app-ver-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--sunny-soft);
+  border: 1px solid var(--sunny-border);
+  color: var(--sunny-ink);
+  font-size: 11.5px;
+  font-weight: 800;
 }
 </style>

@@ -11,6 +11,7 @@ import com.sproutmemo.android.data.sync.CreateNoteOutboxPayload
 import com.sproutmemo.android.data.sync.ExistingAttachmentMetaPayload
 import com.sproutmemo.android.data.sync.MediaStageState
 import com.sproutmemo.android.data.sync.NoteSyncManager
+import com.sproutmemo.android.data.sync.OutboxMediaIdPolicy
 import com.sproutmemo.android.data.sync.OutboxMediaItem
 import com.sproutmemo.android.data.sync.OutboxOperationType
 import com.sproutmemo.android.data.sync.OutboxPayloadCodec
@@ -295,9 +296,9 @@ internal object NoteOutboxMapper {
 
         val len = finalFile.length()
         return OutboxMediaItem(
-            clientMediaId = "${taskId}_${item.localKey}_${UUID.randomUUID().toString().take(8)}",
+            clientMediaId = OutboxMediaIdPolicy.newClientMediaId(),
             localPath = finalFile.absolutePath,
-            originalName = finalFile.name,
+            originalName = OutboxMediaIdPolicy.normalizeOriginalName(finalFile.name),
             fileType = mediaType,
             fileSize = len,
             title = item.name.takeIf { it.isNotBlank() },
@@ -366,7 +367,7 @@ internal object NoteOutboxMapper {
                     compressedUri = if (m.needsTranscode) null else fUri,
                     size = m.fileSize,
                     roleId = m.roleId,
-                    localKey = m.clientMediaId,
+                    localKey = OutboxMediaIdPolicy.resolveReEditLocalKey(m.clientMediaId),
                     originalUri = fUri
                 )
             )

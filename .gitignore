@@ -30,12 +30,15 @@ sproutmemo-desktop-backup/
 *.backup
 
 # ── 4. 运行期持久化数据与日志 ──────────────────────────────────────
-data/
-pgdata/
-**/data/*
-!**/data/.gitkeep
-**/pgdata/*
-**/logs/*
+# 仅忽略仓库根目录及后端运行期数据/日志目录，避免误伤源代码中的 data/ 包（如 Android com.sproutmemo.android.data）
+/data/*
+!/data/.gitkeep
+/pgdata/
+/logs/
+/sproutmemo-api/data/*
+!/sproutmemo-api/data/.gitkeep
+/sproutmemo-api/pgdata/
+/sproutmemo-api/logs/
 *.log
 
 # ── 5. 二进制安装包与发布产物 ──────────────────────────────────────

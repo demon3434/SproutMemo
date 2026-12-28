@@ -39,7 +39,7 @@ def media_check(
 @router.post("/upload", response_model=dict)
 def media_upload(
     file: UploadFile = File(...),
-    client_media_id: str = Form(...),
+    client_media_id: str = Form(..., min_length=1, max_length=64),
     file_type: str = Form(...),
     sha256: Optional[str] = Form(None),
     student_id: Optional[str] = Form(None),

@@ -5,8 +5,8 @@
 # ==============================================================================
 set -euo pipefail
 
-# 默认发布标签为 0.12-multiarch，同时同步推送到 latest
-VERSION="${1:-0.12-multiarch}"
+# 默认发布标签为 0.13-multiarch，同时同步推送到 latest
+VERSION="${1:-0.13-multiarch}"
 REGISTRY="${DOCKER_REGISTRY:-crpi-tyyqcg8a2rpatesk.cn-shanghai.personal.cr.aliyuncs.com/zixidaxian}"
 PLATFORMS="linux/amd64,linux/arm64,linux/arm/v7"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

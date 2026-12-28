@@ -36,6 +36,8 @@ import com.sproutmemo.android.ui.auth.AuthViewModel
 import com.sproutmemo.android.ui.auth.LoginScreen
 import com.sproutmemo.android.ui.book.BookManageScreen
 import com.sproutmemo.android.ui.book.BookManageViewModel
+import com.sproutmemo.android.ui.components.AppUpdateRouteSuppressionEffect
+import com.sproutmemo.android.ui.components.AppUpdateSessionSuppressionEffect
 import com.sproutmemo.android.ui.components.CloudSyncOverlayHost
 import com.sproutmemo.android.ui.components.SessionExpiredDialog
 import com.sproutmemo.android.ui.components.SessionResetLoadingOverlay
@@ -117,6 +119,7 @@ fun AppNavigation() {
     }
 
     SessionResetLoadingOverlay(visible = isResettingSession)
+    AppUpdateSessionSuppressionEffect(isResettingSession, showSessionExpiredDialog)
 
     when (val state = authState) {
         is AuthState.Success -> {
@@ -160,6 +163,7 @@ fun AppNavigation() {
                     var pendingCellularConfirm by remember { mutableStateOf<CellularPendingInfo?>(null) }
                     val navScope = rememberCoroutineScope()
                     val cloudState by NoteSyncManager.cloudStateFlow.collectAsState()
+                    AppUpdateRouteSuppressionEffect(currentScreen in setOf(Screen.ReviewPractice, Screen.NoteCreate, Screen.NoteEdit))
 
                     CloudSyncOverlayHost(
                         context = context,

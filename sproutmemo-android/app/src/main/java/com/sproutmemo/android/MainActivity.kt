@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
+import com.sproutmemo.android.appupdate.SproutAppUpdateHolder
+import com.sproutmemo.android.ui.components.AppUpdateHost
 import com.sproutmemo.android.ui.components.SproutToastHost
 import com.sproutmemo.android.ui.navigation.AppNavigation
 
@@ -25,6 +27,7 @@ class MainActivity : ComponentActivity() {
         com.sproutmemo.android.data.remote.NetworkProbeManager.init(applicationContext)
         com.sproutmemo.android.data.remote.SessionMetadataRepository.init(applicationContext)
         com.sproutmemo.android.data.sync.NoteSyncManager.init(applicationContext)
+        val appUpdateManager = SproutAppUpdateHolder.init(applicationContext)
 
         setContent {
             val themeId by tokenManager.themeIdFlow.collectAsState(initial = 18)
@@ -35,11 +38,22 @@ class MainActivity : ComponentActivity() {
                 ) {
                     Box(modifier = Modifier.fillMaxSize()) {
                         AppNavigation()
+                        AppUpdateHost(appUpdateManager = appUpdateManager)
                         SproutToastHost()
                     }
                 }
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        SproutAppUpdateHolder.getManager(applicationContext).onAppForegroundChanged(true)
+    }
+
+    override fun onStop() {
+        SproutAppUpdateHolder.getManager(applicationContext).onAppForegroundChanged(false)
+        super.onStop()
     }
 
     override fun onResume() {

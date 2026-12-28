@@ -26,6 +26,7 @@ class Settings(BaseSettings):
     SNAPSHOT_DIR: str = "./data/snapshots"
     LOG_DIR: str = "./data/logs"
     STT_MODELS_DIR: str = "./data/stt_models"
+    APP_RELEASES_DIR: str = "./data/app_releases"
     STT_AUTO_DOWNLOAD_MODELS: bool = True
 
     # Upload limit (bytes)

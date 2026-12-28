@@ -119,6 +119,7 @@ class NoteCreateViewModel(application: Application) : NoteFormViewModel(
         viewModelScope.launch {
             try {
                 val existingTaskId = editingOutboxTaskId.value
+                val wasNewTask = existingTaskId.isNullOrBlank()
                 val existingNoteId = editingOutboxNoteId
                 val task = withContext(Dispatchers.IO) {
                     NoteOutboxMapper.buildCreateOutboxTask(
@@ -149,9 +150,11 @@ class NoteCreateViewModel(application: Application) : NoteFormViewModel(
                         _submitState.value = CreateNoteState.HandedOff(isWaitingWifi = true)
                     }
                     is GraceEnqueueResult.Conflict -> {
+                        if (wasNewTask) NoteSyncManager.cancelTask(getApplication(), result.taskId)
                         _submitState.value = CreateNoteState.Error(result.message)
                     }
                     is GraceEnqueueResult.PermanentError -> {
+                        if (wasNewTask) NoteSyncManager.cancelTask(getApplication(), result.taskId)
                         _submitState.value = CreateNoteState.Error(result.message)
                     }
                 }

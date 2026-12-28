@@ -334,5 +334,25 @@ val AppIconsMap: Map<String, AppIconDef> = mapOf(
             IconShape.Path("M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z", null, null, null),
             IconShape.Path("M12 10v4", null, null, null),
             IconShape.Path("M12 17h.01", null, null, null)
+    )),
+    "smartphone" to AppIconDef("📱", listOf(
+            IconShape.Rect(5f, 2f, 14f, 20f, 2f, null, null, null),
+            IconShape.Path("M12 18h.01", null, null, null)
+    )),
+    "download" to AppIconDef("⬇️", listOf(
+            IconShape.Path("M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4", null, null, null),
+            IconShape.Poly(listOf(Offset(7f, 10f), Offset(12f, 15f), Offset(17f, 10f)), false, null, null, null),
+            IconShape.Path("M12 15V3", null, null, null)
+    )),
+    "upload" to AppIconDef("⬆️", listOf(
+            IconShape.Path("M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4", null, null, null),
+            IconShape.Poly(listOf(Offset(17f, 8f), Offset(12f, 3f), Offset(7f, 8f)), false, null, null, null),
+            IconShape.Path("M12 3v12", null, null, null)
+    )),
+    "qrcode" to AppIconDef("📲", listOf(
+            IconShape.Rect(3f, 3f, 7f, 7f, 1f, null, null, null),
+            IconShape.Rect(14f, 3f, 7f, 7f, 1f, null, null, null),
+            IconShape.Rect(3f, 14f, 7f, 7f, 1f, null, null, null),
+            IconShape.Path("M14 14h3v3h-3zM18 18h3v3h-3zM14 20h1M20 14v1", null, null, null)
     ))
 )

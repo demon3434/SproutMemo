@@ -24,6 +24,7 @@ from app.api.v1.stages import router as stages_router
 from app.api.v1.parent import router as parent_router
 from app.api.v1.review import router as review_router
 from app.api.v1.stt import router as stt_router
+from app.api.v1.app_update import router as app_update_router, page_router as app_update_page_router
 from app.services.stt_model_store import seed_default_stt_data
 from app.db.session import SessionLocal
 from app.models.user import User
@@ -131,7 +132,14 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
-    expose_headers=["Content-Disposition", "X-Model-Id", "X-Model-Sha256"],
+    expose_headers=[
+        "Content-Disposition",
+        "X-Model-Id",
+        "X-Model-Sha256",
+        "X-Apk-Sha256",
+        "X-Apk-Version-Code",
+        "X-Apk-Version-Name",
+    ],
 )
 
 
@@ -187,10 +195,13 @@ app.include_router(stages_router, prefix="/api/v1")
 app.include_router(parent_router, prefix="/api/v1")
 app.include_router(review_router, prefix="/api/v1")
 app.include_router(stt_router, prefix="/api/v1")
+app.include_router(app_update_router, prefix="/api/v1")
+app.include_router(app_update_page_router)
 
-# Create upload and STT models directories if not exists
+# Create upload, STT models and app releases directories if not exists
 os.makedirs(settings.UPLOAD_DIR, exist_ok=True)
 os.makedirs(settings.STT_MODELS_DIR, exist_ok=True)
+os.makedirs(settings.APP_RELEASES_DIR, exist_ok=True)
 # Mount uploads static directory
 app.mount("/uploads", StaticFiles(directory=settings.UPLOAD_DIR), name="uploads")
 

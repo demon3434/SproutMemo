@@ -265,6 +265,8 @@ class NoteEditViewModel(application: Application) : NoteFormViewModel(
 
         viewModelScope.launch {
             try {
+                val existingTaskId = loadedOutboxTaskId
+                val wasNewTask = existingTaskId.isNullOrBlank()
                 val task = withContext(Dispatchers.IO) {
                     NoteOutboxMapper.buildUpdateOutboxTask(
                         context = getApplication(),
@@ -272,7 +274,7 @@ class NoteEditViewModel(application: Application) : NoteFormViewModel(
                         compressor = compressor,
                         force = force,
                         targetStudentIdHint = loadedTargetStudentId,
-                        existingTaskId = loadedOutboxTaskId
+                        existingTaskId = existingTaskId
                     )
                 }
 
@@ -295,9 +297,11 @@ class NoteEditViewModel(application: Application) : NoteFormViewModel(
                         _submitState.value = CreateNoteState.HandedOff(isWaitingWifi = true)
                     }
                     is GraceEnqueueResult.Conflict -> {
+                        if (wasNewTask) NoteSyncManager.cancelTask(getApplication(), result.taskId)
                         _submitState.value = CreateNoteState.Conflict(result.message)
                     }
                     is GraceEnqueueResult.PermanentError -> {
+                        if (wasNewTask) NoteSyncManager.cancelTask(getApplication(), result.taskId)
                         _submitState.value = CreateNoteState.Error(result.message)
                     }
                 }

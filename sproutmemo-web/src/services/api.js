@@ -114,5 +114,10 @@ export const api = {
     method: 'PUT',
     body: body instanceof FormData ? body : JSON.stringify(body)
   }),
+  patch: (url, body, options = {}) => request(url, {
+    ...options,
+    method: 'PATCH',
+    body: body instanceof FormData ? body : JSON.stringify(body)
+  }),
   delete: (url, options = {}) => request(url, { ...options, method: 'DELETE' })
 };

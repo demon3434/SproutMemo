@@ -9,6 +9,7 @@ const SemesterSubjectMapping = () => import('./views/SemesterSubjectMapping.vue'
 const UserManagement = () => import('./views/UserManagement.vue');
 const Backup = () => import('./views/Backup.vue');
 const SttModelsManage = () => import('./views/SttModelsManage.vue');
+const AppUpdateManage = () => import('./views/AppUpdateManage.vue');
 const ParentBooksManage = () => import('./views/ParentBooksManage.vue');
 const ChildrenManage = () => import('./views/ChildrenManage.vue');
 const SettingsProfile = () => import('./views/SettingsProfile.vue');
@@ -36,6 +37,7 @@ const routes = [
   { path: '/users', name: 'users', component: UserManagement, meta: { requiresAuth: true, role: 'ADMIN' } },
   { path: '/backup', name: 'backup', component: Backup, meta: { requiresAuth: true, role: 'ADMIN' } },
   { path: '/stt-models', name: 'stt-models', component: SttModelsManage, meta: { requiresAuth: true, role: 'ADMIN' } },
+  { path: '/app-update', name: 'app-update', component: AppUpdateManage, meta: { requiresAuth: true, role: 'ADMIN' } },
   { path: '/:pathMatch(.*)*', redirect: '/settings/profile' }
 ];
 
